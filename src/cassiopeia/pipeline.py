@@ -13,6 +13,7 @@ from cassiopeia.cues import (
     get_backend,
     score_quality,
 )
+from cassiopeia.geom import detect_page_boundary, rectify_flat
 from cassiopeia.logging_jsonl import write_jsonl
 from cassiopeia.pdf_io import extract_page_raster, passthrough_page, write_image_page
 
@@ -33,6 +34,9 @@ def _new_record(page_index: int) -> dict:
         "image_height_px": None,
         "effective_dpi": None,
         "output_page_size_pt": None,
+        "deformation_class": None,
+        "boundary_quad_residual": None,
+        "boundary_rectangularity": None,
         # T4 shape-cue / quality fields (all pages carry the keys; raster pages fill them).
         "shape_cues_used": [],
         "cue_sufficiency": None,
@@ -46,6 +50,54 @@ def _new_record(page_index: int) -> dict:
         "features": {},
         "stages": {},
     }
+
+
+def _apply_geometry(rgb, config):
+    """T3 geometry stage: planar (homography) rectification with single resample.
+
+    Returns ``(output_rgb, record_fields)``.  When no page boundary is found the
+    original pixels pass through unchanged and ``boundary_not_found`` is flagged.
+    """
+    boundary = detect_page_boundary(rgb, config)
+    if not boundary.found:
+        fields = {
+            "flags": ["boundary_not_found"],
+            "deformation_class": None,
+            "boundary_quad_residual": None,
+            "boundary_rectangularity": None,
+            "stages": {
+                "geometry": {
+                    "boundary_found": False,
+                    "reason": boundary.reason,
+                }
+            },
+        }
+        if boundary.residual is not None:
+            fields["stages"]["geometry"]["candidate_quad_residual"] = float(
+                boundary.residual
+            )
+        return rgb, fields
+    result = rectify_flat(rgb, boundary, config)
+    residual = float(boundary.residual)
+    rectangularity = float(result.rectangularity)
+    fields = {
+        "flags": [],
+        "deformation_class": "flat",
+        "boundary_quad_residual": residual,
+        "boundary_rectangularity": rectangularity,
+        "stages": {
+            "geometry": {
+                "boundary_found": True,
+                "method": "homography",
+                "quad": [[float(x), float(y)] for x, y in boundary.quad],
+                "background_rgb": [float(v) for v in boundary.background_rgb],
+                "boundary_quad_residual": residual,
+                "boundary_rectangularity": rectangularity,
+                "refined": bool(boundary.refined),
+            }
+        },
+    }
+    return result.image, fields
 
 
 def _extract_cues(backend, rgb: np.ndarray, config):
@@ -123,10 +175,16 @@ def process_page(in_doc, out_doc, page_index, config, page_size=None) -> dict:
     if effective_dpi < float(config["pdf"]["min_dpi"]) - 1e-3:
         record["flags"].append("low_resolution")
 
+    # T3 geometry stage: planar homography rectification (unconditional on
+    # raster pages until the T7 classifier dispatches deformation classes).
+    output_rgb, geometry_fields = _apply_geometry(raster.rgb, config)
+    record["flags"].extend(geometry_fields.pop("flags"))
+    record["deformation_class"] = geometry_fields["deformation_class"]
+    record["boundary_quad_residual"] = geometry_fields["boundary_quad_residual"]
+    record["boundary_rectangularity"] = geometry_fields["boundary_rectangularity"]
+    record["stages"]["geometry"] = geometry_fields["stages"]["geometry"]
+
     width_pt, height_pt = _output_page_size(page, page_size)
-    # Geometry/photometric stages (T3/T5/T6/T9) transform the raster here; in the
-    # T4 baseline the output raster is the input raster unchanged.
-    output_rgb = raster.rgb
     write_image_page(out_doc, output_rgb, width_pt, height_pt)
     record["output_page_size_pt"] = [width_pt, height_pt]
     _apply_cues(record, raster.rgb, output_rgb, config)
