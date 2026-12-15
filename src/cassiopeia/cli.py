@@ -10,6 +10,7 @@ from pathlib import Path
 from cassiopeia.config import load_config
 from cassiopeia.pdf_io import parse_page_size
 from cassiopeia.pipeline import rectify_pdf
+from cassiopeia.synth import generate_synth
 
 
 def _page_size_arg(value: str):
@@ -93,6 +94,24 @@ def _run_rectify(args, parser) -> int:
     return 0
 
 
+def _run_synth(args, parser) -> int:
+    try:
+        generate_synth(
+            family=args.family,
+            pages=args.pages,
+            seed=args.seed,
+            out_pdf=args.output,
+            truth_path=args.truth,
+            width=args.width,
+            height=args.height,
+            content=args.content,
+        )
+    except (ValueError, OSError) as exc:
+        print(f"cassiopeia synth: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -100,8 +119,7 @@ def main(argv=None) -> int:
     if args.command == "rectify":
         return _run_rectify(args, parser)
     if args.command == "synth":
-        print("cassiopeia synth is not implemented yet (planned for ticket T2)", file=sys.stderr)
-        return 2
+        return _run_synth(args, parser)
 
     parser.error(f"unknown command {args.command!r}")
     return 2
