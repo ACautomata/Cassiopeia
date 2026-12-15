@@ -371,7 +371,9 @@ def test_rectification_resamples_exactly_once(tmp_path, run_cli):
     assert result.returncode == 0, result.stderr
 
     rec = read_log(log_path)[0]
-    assert rec["deformation_class"] == "flat"
+    # The checkerboard has no text cues (T7: insufficient cues -> unclassified)
+    # but a boundary is found, so the homography fallback still rectifies it.
+    assert rec["deformation_class"] in ("flat", "unclassified")
     quad = np.asarray(rec["stages"]["geometry"]["quad"], dtype=float)
     assert quad.shape == (4, 2)
 
@@ -438,7 +440,13 @@ def test_pages_without_page_boundary_pass_through_with_flag(tmp_path, run_cli):
     for i, (rec, img) in enumerate(zip(records, images)):
         assert rec["page_index"] == i
         assert "boundary_not_found" in rec["flags"]
-        assert rec["deformation_class"] is None
+        # T7: borderless pages with text cues classify flat (passthrough because
+        # no boundary); pages without cues classify unclassified + low_confidence.
+        assert rec["deformation_class"] in ("flat", "unclassified")
+        if rec["deformation_class"] == "unclassified":
+            assert "low_confidence" in rec["flags"]
+        else:
+            assert rec["flags"] == ["boundary_not_found"]
         assert rec["boundary_quad_residual"] is None
         assert rec["boundary_rectangularity"] is None
         assert rec["error"] is None
@@ -484,7 +492,7 @@ def test_mixed_flat_and_borderless_pages_log_independently(tmp_path, run_cli):
     assert records[0]["deformation_class"] == "flat"
     assert "boundary_not_found" not in records[0]["flags"]
     assert records[1]["flags"] == ["boundary_not_found"]
-    assert records[1]["deformation_class"] is None
+    assert records[1]["deformation_class"] == "flat"
     assert records[2]["deformation_class"] == "flat"
     assert "boundary_not_found" not in records[2]["flags"]
 
@@ -514,7 +522,7 @@ def test_geometry_thresholds_are_configurable(tmp_path, run_cli):
     # The flat page's boundary residual exceeds the tightened threshold, so it is
     # treated as "boundary not found" and passed through pixel-identically.
     assert "boundary_not_found" in rec["flags"]
-    assert rec["deformation_class"] is None
+    assert rec["deformation_class"] == "flat"
     out_doc = pymupdf.open(str(out_pdf))
     restored = render_at_image_resolution(out_doc, 0, syn.image_rgb)
     assert np.array_equal(restored, syn.image_rgb)

@@ -139,7 +139,14 @@ def test_cylinder_pages_unrolled_isometrically_within_tolerance(tmp_path, run_cl
     assert within / len(records) >= 0.95
 
 
-def test_blank_cylinder_page_skips_unfold_and_passes_through(tmp_path, run_cli):
+def test_blank_cylinder_page_unclassified_homography_fallback(tmp_path, run_cli):
+    """T7: blank pages have insufficient cues -> unclassified, low_confidence.
+
+    The page boundary is found (white page on dark canvas), so the T7 spec's
+    unclassified branch runs the planar homography fallback instead of the T5
+    cylinder unroll; the ``unfold_skipped`` flag is still logged for
+    compatibility with T5.
+    """
     pdf, truth_path = _synth(
         run_cli, tmp_path, "cylinder", 3, seed=4, content="blank", name="blank"
     )
@@ -156,20 +163,19 @@ def test_blank_cylinder_page_skips_unfold_and_passes_through(tmp_path, run_cli):
 
     in_doc = pymupdf.open(str(pdf))
     out_doc = pymupdf.open(str(out_pdf))
+    assert len(out_doc) == 3
     for i, rec in enumerate(records):
         assert rec["cue_sufficiency"] is False
+        assert rec["deformation_class"] == "unclassified", rec
         assert "unfold_skipped" in rec["flags"], rec
-        dummy = np.zeros((in_doc[i].get_pixmap().height, in_doc[i].get_pixmap().width, 3), dtype=np.uint8)
-        # Render both PDFs at the embedded image resolution and require exact equality.
+        assert "low_confidence" in rec["flags"], rec
+        assert rec["stages"]["geometry"]["boundary_found"] is True
+        assert rec["stages"]["geometry"]["method"] == "homography"
+        assert rec["surface_model"] is None
         in_rect = in_doc[i].rect
         out_rect = out_doc[i].rect
         assert abs(in_rect.width - out_rect.width) < 1e-6
         assert abs(in_rect.height - out_rect.height) < 1e-6
-        pix_in = in_doc[i].get_pixmap(matrix=pymupdf.Matrix(480 / in_rect.width, 640 / in_rect.height), alpha=False)
-        pix_out = out_doc[i].get_pixmap(matrix=pymupdf.Matrix(480 / out_rect.width, 640 / out_rect.height), alpha=False)
-        in_arr = np.frombuffer(pix_in.samples, dtype=np.uint8).reshape(pix_in.height, pix_in.width, pix_in.n)[:, :, :3]
-        out_arr = np.frombuffer(pix_out.samples, dtype=np.uint8).reshape(pix_out.height, pix_out.width, pix_out.n)[:, :, :3]
-        assert np.array_equal(in_arr, out_arr), "skipped page output pixels must equal input"
 
 
 def test_flat_similarity_page_is_not_unrolled(tmp_path, run_cli):

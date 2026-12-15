@@ -9,7 +9,7 @@ _QUALITY_DEFAULTS = {
     "weight_horizontalness": 0.15,
     "weight_vertical_stroke": 0.2,
     "weight_boundary": 0.25,
-    "residual_scale": 0.01,
+    "residual_scale": 0.03,
     "horizontal_scale_deg": 10.0,
 }
 

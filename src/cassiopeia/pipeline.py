@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
+from cassiopeia.classify import build_features, classify
 from cassiopeia.cues import (
     CueResult,
     features_from_cues,
@@ -18,7 +19,6 @@ from cassiopeia.geom import detect_page_boundary, rectify_flat
 from cassiopeia.geom.unroll import (
     compute_truth_deviation,
     extract_boundary_curves,
-    provisional_curved_signals,
     unroll_cylinder,
 )
 from cassiopeia.logging_jsonl import write_jsonl
@@ -50,6 +50,7 @@ def _new_record(page_index: int) -> dict:
         "effective_dpi": None,
         "output_page_size_pt": None,
         "deformation_class": None,
+        "confidence": None,
         "boundary_quad_residual": None,
         "boundary_rectangularity": None,
         # T5 geometry / surface-model fields (keys present on every page).
@@ -119,8 +120,8 @@ def _apply_flat_geometry(rgb, config):
     return result.image, fields
 
 
-def _apply_cylinder_geometry(rgb, config, cues_before, curves, signals, truth_page):
-    """T5 cylinder unroll for a page judged non-planar.
+def _apply_cylinder_geometry(rgb, config, cues_before, curves, dispatch, truth_page):
+    """T5 cylinder unroll for a page judged curved (smoothly_curved/creased).
 
     Returns ``(output_rgb, record_fields)`` or ``None`` when the model fit
     fails (caller then falls back to the planar/passthrough path).
@@ -134,8 +135,6 @@ def _apply_cylinder_geometry(rgb, config, cues_before, curves, signals, truth_pa
         "boundary_quad_residual": None,
         "boundary_rectangularity": None,
     }
-    # Provisional rule: everything judged non-planar goes to the cylinder
-    # unroller (surface-model selection is deferred to T6 / T7).
     if cues_before is not None and not bool(cues_before.cue_sufficiency):
         base["flags"] = ["unfold_skipped"]
         base["model_residuals"] = {"cylinder": None}
@@ -143,7 +142,7 @@ def _apply_cylinder_geometry(rgb, config, cues_before, curves, signals, truth_pa
             "geometry": {
                 "method": "cylinder_unroll_skipped",
                 "reason": "cue_sufficiency false",
-                "dispatch": signals,
+                "dispatch": dispatch,
                 "boundary": curves.summary() if curves is not None else None,
             }
         }
@@ -153,7 +152,7 @@ def _apply_cylinder_geometry(rgb, config, cues_before, curves, signals, truth_pa
     if result is None:
         return None
 
-    geom = {"method": "cylinder_unroll", "dispatch": signals}
+    geom = {"method": "cylinder_unroll", "dispatch": dispatch}
     geom.update(result.model.diagnostics())
     geom["boundary"] = result.curves.summary()
     truth_dev = compute_truth_deviation(result, truth_page) if truth_page else None
@@ -173,26 +172,98 @@ def _apply_cylinder_geometry(rgb, config, cues_before, curves, signals, truth_pa
     return result.image, base
 
 
-def _apply_geometry(record, input_rgb, config, cues_before, truth_page=None):
-    """Provisional geometry dispatch (T5 over T3).
+def _rectify_curved(rgb, config, cues_before, curves, classification, truth_page):
+    """Curved-surface dispatch hook (T6 fills in surface-model selection).
 
-    Pages with curved boundary/text signals are unrolled with the cylinder
-    model; flat pages go through T3 planar homography rectification
-    (T6/T7 replace this provisional dispatch later).
+    T7 currently routes every smoothly-curved/creased page to the T5 cylinder
+    unroller; T6 will replace the body with model selection / ``--force-model``.
+    """
+    return _apply_cylinder_geometry(
+        rgb,
+        config,
+        cues_before,
+        curves,
+        classification.as_log(),
+        truth_page,
+    )
+
+
+def _apply_geometry(
+    record,
+    input_rgb,
+    config,
+    cues_before,
+    classification,
+    curves,
+    truth_page=None,
+):
+    """Classifier-driven geometry dispatch (T7).
+
+    * flat -> T3 planar homography
+    * smoothly_curved -> curved branch (T5 cylinder for now, T6 selects model)
+    * creased -> curved branch + ``crease_unhandled`` (provisional until T8)
+    * unclassified -> boundary homography fallback if a boundary is found,
+      else pass-through; both carry ``low_confidence``.
     """
     rgb = np.asarray(input_rgb)
-    curves = extract_boundary_curves(rgb, config)
-    signals = provisional_curved_signals(cues_before, curves, config)
-    if signals["curved"]:
-        cylinder = _apply_cylinder_geometry(
-            rgb, config, cues_before, curves, signals, truth_page
+    cls = classification.deformation_class
+    dispatch = classification.as_log()
+
+    if cls in ("smoothly_curved", "creased"):
+        curved = _rectify_curved(
+            rgb, config, cues_before, curves, classification, truth_page
         )
-        if cylinder is not None:
-            return cylinder
+        if curved is not None:
+            output_rgb, fields = curved
+            fields = dict(fields)
+            flags = list(fields.get("flags", []))
+            if cls == "creased":
+                fields["deformation_class"] = "creased"
+                if "crease_unhandled" not in flags:
+                    flags.append("crease_unhandled")
+            fields["flags"] = flags
+            geom = dict(fields.get("stages", {}).get("geometry", {}))
+            geom["dispatch"] = dispatch
+            fields["stages"] = {"geometry": geom}
+            return output_rgb, fields
+        # Model fit failed: fall back to the planar/passthrough path, keeping
+        # the classifier's class and the crease flag when applicable.
+        output_rgb, fields = _apply_flat_geometry(rgb, config)
+        fields = dict(fields)
+        fields["deformation_class"] = cls
+        flags = list(fields.get("flags", []))
+        if cls == "creased" and "crease_unhandled" not in flags:
+            flags.append("crease_unhandled")
+        fields["flags"] = flags
+        geom = dict(fields.get("stages", {}).get("geometry", {}))
+        geom["dispatch"] = dispatch
+        fields["stages"] = {"geometry": geom}
+        return output_rgb, fields
+
+    if cls == "unclassified":
+        output_rgb, fields = _apply_flat_geometry(rgb, config)
+        fields = dict(fields)
+        geom = dict(fields.get("stages", {}).get("geometry", {}))
+        boundary_found = bool(geom.get("boundary_found", False))
+        flags = ["low_confidence"]
+        if not boundary_found:
+            flags = ["boundary_not_found", "low_confidence"]
+        insuff = cues_before is None or not bool(cues_before.cue_sufficiency)
+        if insuff:
+            flags.append("unfold_skipped")
+        geom["dispatch"] = dispatch
+        geom["fallback"] = "homography" if boundary_found else "passthrough"
+        fields["flags"] = flags
+        fields["deformation_class"] = "unclassified"
+        fields["stages"] = {"geometry": geom}
+        return output_rgb, fields
+
+    # Default: flat -> T3 planar homography.
     output_rgb, fields = _apply_flat_geometry(rgb, config)
     fields = dict(fields)
+    fields["deformation_class"] = "flat"
     geom = dict(fields.get("stages", {}).get("geometry", {}))
-    geom["dispatch"] = signals
+    geom["dispatch"] = dispatch
     fields["stages"] = {"geometry": geom}
     return output_rgb, fields
 
@@ -230,7 +301,9 @@ def _truth_pages(truth) -> dict:
     return out
 
 
-def _apply_cues(record, input_rgb, output_rgb, config, before_result=None) -> None:
+def _apply_cues(
+    record, input_rgb, output_rgb, config, before_result=None, features=None
+) -> None:
     """Compute before/after shape cues and quality scores for a raster page."""
     backend = get_backend(cfg=config)
     if before_result is not None:
@@ -250,7 +323,9 @@ def _apply_cues(record, input_rgb, output_rgb, config, before_result=None) -> No
     record["text_line_residual_before"] = before.text_line_residual
     record["text_line_residual_after"] = after.text_line_residual
     record["vertical_stroke_straightness"] = float(before.vertical_stroke_straightness)
-    record["features"] = features_from_cues(before, config)
+    record["features"] = (
+        dict(features) if features is not None else features_from_cues(before, config)
+    )
     record["quality_score_before"] = quality_before
     record["quality_score_after"] = quality_after
     record["quality_score"] = quality_after
@@ -319,10 +394,25 @@ def process_page(
     if truth_pages:
         truth_page = truth_pages.get(int(page_index))
 
-    # T3/T5 geometry stage: planar homography for flat pages, cylindrical
-    # isometric unrolling for pages judged non-planar.
+    # T7 rule-based classifier: pure function of the extracted input cues and
+    # boundary height-sag signal; drives the geometry dispatch below.
+    curves = extract_boundary_curves(raster.rgb, config)
+    features = build_features(before_result[0], curves, config)
+    classification = classify(features, config)
+    record["confidence"] = classification.confidence
+    record["stages"]["classify"] = classification.as_log()
+
+    # Classifier-driven geometry dispatch: flat -> homography, smoothly_curved
+    # / creased -> curved branch, unclassified -> homography fallback or
+    # pass-through with low_confidence.
     output_rgb, geometry_fields = _apply_geometry(
-        record, raster.rgb, config, before_result[0], truth_page=truth_page
+        record,
+        raster.rgb,
+        config,
+        before_result[0],
+        classification,
+        curves,
+        truth_page=truth_page,
     )
     record["flags"].extend(geometry_fields.get("flags", []))
     record["deformation_class"] = geometry_fields.get("deformation_class")
@@ -337,7 +427,14 @@ def process_page(
 
     width_pt, height_pt = _output_page_size(page, page_size)
     record["output_page_size_pt"] = [width_pt, height_pt]
-    _apply_cues(record, raster.rgb, output_rgb, config, before_result=before_result)
+    _apply_cues(
+        record,
+        raster.rgb,
+        output_rgb,
+        config,
+        before_result=before_result,
+        features=features,
+    )
 
     # T9 photometric stage runs right before the PDF page is written and
     # never changes pixel dimensions or page geometry.
