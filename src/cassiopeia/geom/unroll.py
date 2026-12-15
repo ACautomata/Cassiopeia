@@ -558,39 +558,6 @@ def unroll_cylinder(
     )
 
 
-def provisional_curved_signals(cues, curves: BoundaryCurves | None, config=None) -> dict:
-    """Provisional non-planar decision used until the T7 classifier exists.
-
-    A page is treated as non-planar (vertical-ruling curved) when its page
-    boundary has significant height-curvature sag or the text-line cues show
-    curvature beyond threshold.  Requiring boundary curves keeps borderless
-    flat pages and full-frame rasters on the planar/passthrough path.
-    """
-    cfg = _cfg(config)
-    text_curv = 0.0
-    if cues is not None:
-        try:
-            text_curv = abs(float(cues.curvature_abs_mean))
-        except (AttributeError, TypeError, ValueError):
-            text_curv = 0.0
-    boundary_sag = float(curves.height_sag) if curves is not None else 0.0
-    text_curved = text_curv >= float(cfg["curved_curvature_threshold"])
-    boundary_curved = (
-        curves is not None
-        and boundary_sag >= float(cfg["boundary_curvature_threshold"])
-    )
-    curved = bool(curves is not None and (boundary_curved or text_curved))
-    return {
-        "curved": curved,
-        "boundary_curved": bool(boundary_curved),
-        "text_curved": bool(text_curved),
-        "boundary_height_sag": boundary_sag,
-        "text_curvature_abs_mean": float(text_curv),
-        "curvature_threshold": float(cfg["curved_curvature_threshold"]),
-        "boundary_curvature_threshold": float(cfg["boundary_curvature_threshold"]),
-    }
-
-
 def compute_truth_deviation(result: UnrollResult, truth_page: dict) -> dict | None:
     """Geometric deviation of the unrolled frame from a synth truth field.
 

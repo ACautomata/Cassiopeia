@@ -625,6 +625,7 @@ def build_general_model(
     image_width: int,
     cues=None,
     config=None,
+    center_x: float | None = None,
 ) -> tuple[GeneralModel | None, float]:
     """Recover the non-parametric vertical-ruling model from boundary curves.
 
@@ -651,7 +652,10 @@ def build_general_model(
     if not np.all(np.isfinite(hd)) or np.any(hd <= 1e-6):
         return None, fallback
     dhd = height_spline(x_grid, 1)
-    center_x = float(image_width) / 2.0
+    if center_x is None:
+        center_x = float(image_width) / 2.0
+    else:
+        center_x = float(center_x)
     X = (x_grid - center_x) * height_f / hd
     dXdx = np.gradient(X, x_grid)
 

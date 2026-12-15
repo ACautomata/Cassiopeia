@@ -24,6 +24,15 @@ FEATURE_KEYS = (
     "vertical_stroke_straightness",
     "cue_sufficiency",
     "ridge_present",
+    "ridge_strength",
+    "ridge_contrast",
+    "ridge_support",
+    "ridge_x",
+    "curvature_sign_change",
+    "curvature_left",
+    "curvature_right",
+    "sign_left",
+    "sign_right",
     "boundary_found",
     "boundary_height_sag",
     "boundary_kink_residual",
@@ -217,7 +226,9 @@ def test_mixed_pdf_runs_one_to_one_and_logs_classifier_fields(tmp_path, run_cli)
             # T6 selects the surface model (simple-to-complex) for curved pages.
             assert rec["surface_model"] in MODEL_NAMES, rec
         if cls == "creased":
-            assert "crease_unhandled" in rec["flags"], rec
+            # T8: creased pages are split along the crease and stitched.
+            assert isinstance(rec["crease_line"], dict), rec
+            assert len(rec["crease_line"]["blocks"]) == 2
         # T3/T4/T5 log fields are preserved.
         for key in (
             "cues",
@@ -257,7 +268,7 @@ def test_quality_improves_for_each_rectifiable_family(tmp_path, run_cli):
             assert rec["quality_score"] == rec["quality_score_after"]
 
 
-def test_crease_pages_run_through_curved_branch(tmp_path, run_cli):
+def test_crease_pages_split_and_stitch_through_crease_branch(tmp_path, run_cli):
     pdf, _ = _synth(run_cli, tmp_path, "crease", 3, 0, name="crease")
     _, records = _rectify(
         run_cli, tmp_path, pdf, name="crease_out", config=_no_photometric_config(tmp_path)
@@ -265,16 +276,14 @@ def test_crease_pages_run_through_curved_branch(tmp_path, run_cli):
     assert len(records) == 3
     for rec in records:
         _assert_classifier_log_fields(rec)
-        # T7 provisional crease path: boundary kink evidence classifies the
-        # page as creased and routes it through the curved branch with the
-        # crease_unhandled flag (T8 replaces this with crease splitting).
+        # T8: dual-evidence crease detection routes the page to the crease
+        # split/per-block/stitch branch.
         assert rec["deformation_class"] == "creased", rec
-        assert "crease_unhandled" in rec["flags"], rec
-        # T6 selects a surface model for the curved branch of a creased page.
+        assert "crease_fallback" not in rec["flags"], rec
         assert rec["surface_model"] in MODEL_NAMES, rec
-        assert rec["stages"]["geometry"]["method"] == (
-            f"{rec['surface_model']}_unroll"
-        )
+        assert rec["stages"]["geometry"]["method"] == "crease_split_unroll"
+        assert rec["stages"]["geometry"]["surface_model"] in MODEL_NAMES
+        assert len(rec["crease_line"]["blocks"]) == 2
 
 
 def test_classifier_rules_are_pure_and_handle_crease_evidence():
@@ -317,23 +326,42 @@ def test_classifier_rules_are_pure_and_handle_crease_evidence():
     assert curved.deformation_class == "smoothly_curved"
     assert curved.confidence >= 0.5
 
+    # T8 dual evidence: curvature sign change alone is insufficient.
+    sign_only = dict(curved_feats)
+    sign_only.update(
+        {
+            "text_line_curvature_sign_consistency": 0.5,
+            "curvature_sign_change": True,
+            "ridge_present": False,
+        }
+    )
+    sign_res = classify(sign_only, cfg)
+    assert sign_res.deformation_class != "creased"
+
+    # Ridge evidence alone (e.g. shading band) is insufficient.
+    ridge_feats = dict(curved_feats)
+    ridge_feats["ridge_present"] = True
+    ridge_feats["curvature_sign_change"] = False
+    ridge = classify(ridge_feats, cfg)
+    assert ridge.deformation_class != "creased"
+
+    # Both evidences together -> creased.
     creased_feats = dict(curved_feats)
     creased_feats.update(
         {
-            "text_line_curvature_sign_consistency": 0.5,
-            "ridge_present": False,
+            "ridge_present": True,
+            "curvature_sign_change": True,
+            "curvature_left": -0.03,
+            "curvature_right": 0.03,
+            "sign_left": -1,
+            "sign_right": 1,
         }
     )
     creased = classify(creased_feats, cfg)
     assert creased.deformation_class == "creased"
     assert creased.crease_candidate is True
 
-    ridge_feats = dict(base)
-    ridge_feats["ridge_present"] = True
-    ridge = classify(ridge_feats, cfg)
-    assert ridge.deformation_class == "creased"
-
-    # Boundary-side kink evidence (provisional crease signal).
+    # Boundary-curve kink is a diagnostic feature only, not crease evidence.
     kink_feats = dict(curved_feats)
     kink_feats.update(
         {
@@ -344,7 +372,7 @@ def test_classifier_rules_are_pure_and_handle_crease_evidence():
         }
     )
     kink = classify(kink_feats, cfg)
-    assert kink.deformation_class == "creased"
+    assert kink.deformation_class != "creased"
     assert kink.features["ridge_present"] is False
 
     unclassified_feats = dict(base)
