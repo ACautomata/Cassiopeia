@@ -323,7 +323,11 @@ def test_mixed_document_logs_one_line_per_page_in_input_order(tmp_path, run_cli)
         assert records[index]["error"] is None
 
 
-def test_synth_subcommand_exists_as_clear_stub(tmp_path, run_cli):
+def test_synth_subcommand_is_wired(tmp_path, run_cli):
+    # T1 originally checked that `synth` was a clear "not implemented" stub;
+    # T2 replaces the stub with the real generator.
+    out_pdf = tmp_path / "synth.pdf"
+    truth = tmp_path / "truth.json"
     result = run_cli(
         "synth",
         "--family",
@@ -333,12 +337,13 @@ def test_synth_subcommand_exists_as_clear_stub(tmp_path, run_cli):
         "--seed",
         "1",
         "-o",
-        tmp_path / "synth.pdf",
+        out_pdf,
         "--truth",
-        tmp_path / "truth.json",
+        truth,
     )
-    assert result.returncode != 0
-    assert "not implemented" in (result.stderr + result.stdout).lower()
+    assert result.returncode == 0, result.stderr
+    assert out_pdf.is_file()
+    assert truth.is_file()
 
 
 def test_invalid_page_size_is_rejected(tmp_path, run_cli):
