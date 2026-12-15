@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import time
 from pathlib import Path
 
@@ -16,7 +17,15 @@ from cassiopeia.cues import (
     score_quality,
 )
 from cassiopeia.geom import detect_page_boundary, rectify_flat
+from cassiopeia.geom.crease import (
+    build_crease_model,
+    crease_cfg,
+    crease_split_u,
+    detect_crease_evidence,
+    rectify_crease_blocks,
+)
 from cassiopeia.geom.models import (
+    GeneralUnrollResult,
     choose_surface_model,
     evaluate_surface_models,
     model_tolerance,
@@ -58,6 +67,8 @@ def _new_record(page_index: int) -> dict:
         "confidence": None,
         "boundary_quad_residual": None,
         "boundary_rectangularity": None,
+        # T8 crease geometry: crease line + per-block classification (or None).
+        "crease_line": None,
         # T5 geometry / surface-model fields (keys present on every page).
         "surface_model": None,
         "isometric_deviation": None,
@@ -245,6 +256,226 @@ def _rectify_curved(
     )
 
 
+def _page_extent(curves, rgb):
+    height, width = rgb.shape[:2]
+    if curves is not None:
+        x0 = float(curves.x_left)
+        x1 = float(curves.x_right)
+        y0 = float(min(curves.y_top.min(), curves.y_bottom.min()))
+        y1 = float(max(curves.y_top.max(), curves.y_bottom.max()))
+        return x0, y0, x1, y1
+    return 0.0, 0.0, float(width), float(height)
+
+
+def _split_block_images(rgb, crease_x):
+    """Split the input raster along the crease column into left/right blocks.
+
+    The complement side of each block is filled with the canvas background
+    colour (median of the image border) so the block re-enters the cue backend
+    as a stand-alone page raster.
+    """
+    arr = np.asarray(rgb)
+    height, width = arr.shape[:2]
+    border = np.concatenate(
+        [arr[0], arr[-1], arr[:, 0], arr[:, -1]], axis=0
+    ).reshape(-1, arr.shape[2])
+    bg = np.median(border, axis=0).astype(arr.dtype)
+    xi = int(round(float(crease_x) - 0.5))
+    xi = int(np.clip(xi, 1, width - 1))
+    left = arr.copy()
+    left[:, xi:] = bg[None, None, :]
+    right = arr.copy()
+    right[:, :xi] = bg[None, None, :]
+    return left, right, xi
+
+
+def _block_classifier_config(config):
+    """Classifier config for a half-page block (block-level cues are weaker).
+
+    A single crease side is only half as wide, so its baseline curvature and
+    boundary height sag are smaller than on the full page; lower those two
+    flat tolerances to the configured ``block_curvature_min`` scale.  The
+    caller's config is not mutated.
+    """
+    ccfg = crease_cfg(config)
+    block_cfg = copy.deepcopy(config) if isinstance(config, dict) else {}
+    clf = dict(block_cfg.get("classifier") or {})
+    curv_min = float(ccfg["block_curvature_min"])
+    existing_curv = float(clf.get("curvature_zero_tol", 0.02))
+    clf["curvature_zero_tol"] = min(existing_curv, curv_min)
+    existing_sag = float(clf.get("boundary_sag_zero_tol", 0.005))
+    clf["boundary_sag_zero_tol"] = min(existing_sag, curv_min / 3.0)
+    block_cfg["classifier"] = clf
+    return block_cfg
+
+
+def _apply_crease_geometry(
+    rgb,
+    config,
+    cues_before,
+    curves,
+    classification,
+    crease_evidence,
+    truth_page,
+    backend=None,
+):
+    """T8 creased-page geometry: dual-evidence crease split, per-block
+    classification and rectification, and stitching.
+
+    Returns ``(output_rgb, record_fields)`` or ``None`` when the crease
+    geometry cannot be built (caller falls back to the smoothly-curved path).
+    """
+    if curves is None or not isinstance(crease_evidence, dict):
+        return None
+    ridge = crease_evidence.get("ridge_line")
+    if not isinstance(ridge, dict):
+        return None
+    crease_x = float(ridge.get("x_at_mid", ridge["point"][0]))
+    if not np.isfinite(crease_x):
+        return None
+    height_img, width_img = rgb.shape[:2]
+    x0_page, y0_page, x1_page, y1_page = _page_extent(curves, rgb)
+    ccfg = crease_cfg(config)
+    if crease_x <= x0_page or crease_x >= x1_page:
+        return None
+    area_total = max((x1_page - x0_page) * (y1_page - y0_page), 1e-9)
+    left_frac = (crease_x - x0_page) * (y1_page - y0_page) / area_total
+    right_frac = (x1_page - crease_x) * (y1_page - y0_page) / area_total
+    min_area = float(ccfg["block_min_area_fraction"])
+    if left_frac < min_area or right_frac < min_area:
+        return None
+
+    # Split along the crease line into two block rasters and re-run cues +
+    # classification on each block independently.
+    if backend is None:
+        backend = get_backend(cfg=config)
+    left_rgb, right_rgb, xi = _split_block_images(rgb, crease_x)
+    block_cfg = _block_classifier_config(config)
+    block_defs = [
+        ("left", left_rgb, [x0_page, y0_page, crease_x, y1_page]),
+        ("right", right_rgb, [crease_x, y0_page, x1_page, y1_page]),
+    ]
+    blocks_log = []
+    for side, block_rgb, bbox in block_defs:
+        block_cues, _ = _extract_cues(backend, block_rgb, config)
+        block_curves = extract_boundary_curves(block_rgb, config)
+        block_features = build_features(
+            block_cues, block_curves, block_cfg, crease_evidence=None
+        )
+        block_cls = classify(block_features, block_cfg)
+        if block_cls.deformation_class == "smoothly_curved":
+            block_surface = "general_developable"
+        elif block_cls.deformation_class == "creased":
+            # A single crease side cannot itself be creased; treat as curved.
+            block_surface = "general_developable"
+        else:
+            block_surface = None
+        blocks_log.append(
+            {
+                "side": side,
+                "bbox": [float(v) for v in bbox],
+                "deformation_class": block_cls.deformation_class,
+                "surface_model": block_surface,
+                "confidence": float(block_cls.confidence),
+                "curvature": float(
+                    block_features.get("text_line_curvature_mean", 0.0)
+                ),
+                "boundary_height_sag": block_features.get("boundary_height_sag"),
+                "classify": block_cls.as_log(),
+            }
+        )
+
+    # Recover the vertical-ruling cross-section, split the flat arc length at
+    # the crease column and rectify/stitch the two blocks.
+    model, model_residual = build_crease_model(
+        curves,
+        int(width_img),
+        int(height_img),
+        int(width_img),
+        cues=cues_before,
+        config=config,
+    )
+    if model is None:
+        return None
+    u_split = crease_split_u(model, crease_x)
+    if u_split is None:
+        return None
+    stitched = rectify_crease_blocks(rgb, model, crease_x, u_split, config)
+    if stitched is None:
+        return None
+    output_rgb, split_info = stitched
+    for block_log, key in zip(blocks_log, ("left", "right")):
+        block_log["output_columns"] = (
+            [0, split_info["w_left"]]
+            if key == "left"
+            else [split_info["w_left"], int(model.width_out)]
+        )
+
+    ridge_y_mid = float(ridge.get("y_mid", 0.5 * (y0_page + y1_page)))
+    slope = float(ridge.get("slope_dx_dy", 0.0))
+    x_at_top = crease_x + slope * (y0_page - ridge_y_mid)
+    x_at_bottom = crease_x + slope * (y1_page - ridge_y_mid)
+    crease_line = {
+        "coordinate_frame": (
+            "input image continuous pixels (pixel (c,r) centre at (c+0.5,r+0.5))"
+        ),
+        "point": [float(crease_x), float(ridge_y_mid)],
+        "direction": [float(v) for v in ridge.get("direction", [0.0, 1.0])],
+        "x_at_mid": float(crease_x),
+        "x_top": float(x_at_top),
+        "x_bottom": float(x_at_bottom),
+        "y_mid": float(ridge_y_mid),
+        "slope_dx_dy": float(slope),
+        "polarity": ridge.get("polarity"),
+        "strength": float(ridge.get("strength", 0.0)),
+        "contrast": float(ridge.get("contrast", 0.0)),
+        "support": float(ridge.get("support", 0.0)),
+        "blocks": blocks_log,
+    }
+
+    result = GeneralUnrollResult(
+        image=output_rgb,
+        mapping=model,
+        model=model,
+        curves=curves,
+        remap_calls=int(split_info.get("remap_calls", 2)),
+    )
+    truth_dev = compute_truth_deviation(result, truth_page) if truth_page else None
+    if truth_dev is not None:
+        isometric_dev = float(truth_dev["normalized"])
+    else:
+        isometric_dev = float(model_residual)
+    residuals = {"general_developable": float(model_residual)}
+    geom = {
+        "method": "crease_split_unroll",
+        "dispatch": classification.as_log(),
+        "surface_model": "general_developable",
+        "crease_detection": crease_evidence,
+        "crease_line": crease_line,
+        "split": split_info,
+        "blocks": blocks_log,
+        "model_residuals": residuals,
+        "isometric_deviation": isometric_dev,
+        "remap_calls": int(split_info.get("remap_calls", 2)),
+        "boundary": curves.summary(),
+    }
+    geom.update(model.diagnostics())
+    if truth_dev is not None:
+        geom["truth_deviation"] = truth_dev
+    fields = {
+        "flags": [],
+        "deformation_class": "creased",
+        "surface_model": "general_developable",
+        "isometric_deviation": isometric_dev,
+        "model_residuals": residuals,
+        "boundary_quad_residual": None,
+        "boundary_rectangularity": None,
+        "crease_line": crease_line,
+        "stages": {"geometry": geom},
+    }
+    return output_rgb, fields
+
+
 def _apply_geometry(
     record,
     input_rgb,
@@ -254,12 +485,14 @@ def _apply_geometry(
     curves,
     truth_page=None,
     force_model=None,
+    crease_evidence=None,
+    backend=None,
 ):
     """Classifier-driven geometry dispatch (T7) over T6 surface models.
 
     * flat -> T3 planar homography
     * smoothly_curved -> curved branch (T6 surface-model selection)
-    * creased -> curved branch + ``crease_unhandled`` (provisional until T8)
+    * creased -> T8 crease split, per-block classification/rectification, stitch
     * unclassified -> boundary homography fallback if a boundary is found,
       else pass-through; both carry ``low_confidence``.
     """
@@ -267,7 +500,25 @@ def _apply_geometry(
     cls = classification.deformation_class
     dispatch = classification.as_log()
 
-    if cls in ("smoothly_curved", "creased"):
+    if cls == "creased":
+        creased = _apply_crease_geometry(
+            rgb,
+            config,
+            cues_before,
+            curves,
+            classification,
+            crease_evidence,
+            truth_page,
+            backend=backend,
+        )
+        if creased is not None:
+            output_rgb, fields = creased
+            geom = dict(fields.get("stages", {}).get("geometry", {}))
+            geom["dispatch"] = dispatch
+            fields["stages"] = {"geometry": geom}
+            return output_rgb, fields
+        # Crease geometry unavailable: fall back to the smooth curved branch
+        # and flag the fallback (the page stays classified as creased).
         curved = _rectify_curved(
             rgb,
             config,
@@ -280,25 +531,48 @@ def _apply_geometry(
         if curved is not None:
             output_rgb, fields = curved
             fields = dict(fields)
+            fields["deformation_class"] = "creased"
             flags = list(fields.get("flags", []))
-            if cls == "creased":
-                fields["deformation_class"] = "creased"
-                if "crease_unhandled" not in flags:
-                    flags.append("crease_unhandled")
+            if "crease_fallback" not in flags:
+                flags.append("crease_fallback")
             fields["flags"] = flags
             geom = dict(fields.get("stages", {}).get("geometry", {}))
             geom["dispatch"] = dispatch
             fields["stages"] = {"geometry": geom}
             return output_rgb, fields
-        # Model fit failed: fall back to the planar/passthrough path, keeping
-        # the classifier's class and the crease flag when applicable.
+        output_rgb, fields = _apply_flat_geometry(rgb, config)
+        fields = dict(fields)
+        fields["deformation_class"] = "creased"
+        flags = list(fields.get("flags", []))
+        if "crease_fallback" not in flags:
+            flags.append("crease_fallback")
+        fields["flags"] = flags
+        geom = dict(fields.get("stages", {}).get("geometry", {}))
+        geom["dispatch"] = dispatch
+        fields["stages"] = {"geometry": geom}
+        return output_rgb, fields
+
+    if cls == "smoothly_curved":
+        curved = _rectify_curved(
+            rgb,
+            config,
+            cues_before,
+            curves,
+            classification,
+            truth_page,
+            force_model=force_model,
+        )
+        if curved is not None:
+            output_rgb, fields = curved
+            fields = dict(fields)
+            geom = dict(fields.get("stages", {}).get("geometry", {}))
+            geom["dispatch"] = dispatch
+            fields["stages"] = {"geometry": geom}
+            return output_rgb, fields
+        # Model fit failed: fall back to the planar/passthrough path.
         output_rgb, fields = _apply_flat_geometry(rgb, config)
         fields = dict(fields)
         fields["deformation_class"] = cls
-        flags = list(fields.get("flags", []))
-        if cls == "creased" and "crease_unhandled" not in flags:
-            flags.append("crease_unhandled")
-        fields["flags"] = flags
         geom = dict(fields.get("stages", {}).get("geometry", {}))
         geom["dispatch"] = dispatch
         fields["stages"] = {"geometry": geom}
@@ -461,14 +735,22 @@ def process_page(
     # T7 rule-based classifier: pure function of the extracted input cues and
     # boundary height-sag signal; drives the geometry dispatch below.
     curves = extract_boundary_curves(raster.rgb, config)
-    features = build_features(before_result[0], curves, config)
+    # T8 dual-evidence crease detection (ridge line + curvature sign change),
+    # computed once per page and recorded in the classifier features/stages.
+    crease_evidence = detect_crease_evidence(
+        raster.rgb, before_result[0], config
+    )
+    features = build_features(
+        before_result[0], curves, config, crease_evidence=crease_evidence
+    )
     classification = classify(features, config)
     record["confidence"] = classification.confidence
     record["stages"]["classify"] = classification.as_log()
+    record["stages"]["crease_detection"] = crease_evidence
 
     # Classifier-driven geometry dispatch: flat -> homography, smoothly_curved
-    # / creased -> curved branch, unclassified -> homography fallback or
-    # pass-through with low_confidence.
+    # -> curved branch, creased -> crease split/block/stitch, unclassified ->
+    # homography fallback or pass-through with low_confidence.
     output_rgb, geometry_fields = _apply_geometry(
         record,
         raster.rgb,
@@ -478,12 +760,15 @@ def process_page(
         curves,
         truth_page=truth_page,
         force_model=force_model,
+        crease_evidence=crease_evidence,
+        backend=backend,
     )
     record["flags"].extend(geometry_fields.get("flags", []))
     record["deformation_class"] = geometry_fields.get("deformation_class")
     record["surface_model"] = geometry_fields.get("surface_model")
     record["isometric_deviation"] = geometry_fields.get("isometric_deviation")
     record["model_residuals"] = geometry_fields.get("model_residuals", {})
+    record["crease_line"] = geometry_fields.get("crease_line")
     record["boundary_quad_residual"] = geometry_fields.get("boundary_quad_residual")
     record["boundary_rectangularity"] = geometry_fields.get(
         "boundary_rectangularity"

@@ -43,7 +43,6 @@ from cassiopeia.geom.unroll import (
     compute_truth_deviation,
     extract_boundary_curves,
     fit_cylinder_model,
-    provisional_curved_signals,
     unroll_cylinder,
 )
 
@@ -75,7 +74,6 @@ __all__ = [
     "measure_page_rectangularity",
     "model_tolerance",
     "order_quad",
-    "provisional_curved_signals",
     "rectify_flat",
     "render_surface_model",
     "unroll_cone",

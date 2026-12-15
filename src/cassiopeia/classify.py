@@ -8,8 +8,9 @@ every input feature value is recorded in the per-page log.
 Classes (four branches):
   ``flat``             planar page -> homography rectification (T3)
   ``smoothly_curved``  developable curved page -> unroll (T5/T6)
-  ``creased``          crease evidence (provisional before T8) -> curved branch
-                       with the ``crease_unhandled`` flag
+  ``creased``          dual-evidence crease (ridge line + text-line curvature
+                       sign change) -> split along the crease, per-block
+                       classification and rectification, then stitch (T8)
   ``unclassified``     insufficient cues -> boundary homography fallback or
                        pass-through, both flagged ``low_confidence``
 """
@@ -92,13 +93,12 @@ def _clip(value: float, low: float = 0.0, high: float = 1.0) -> float:
 
 
 def _boundary_kink_residual(curves) -> float | None:
-    """Provisional crease-like kink signal on the page top/bottom boundary curves.
+    """Boundary-curve kink diagnostic (feature only, not crease evidence).
 
     The deviation of each boundary curve from its chord (normalised by the
-    median page height) is fitted by a cubic; a sharp crease leaves a much
-    larger normalised residual than a smooth curved page (a cylinder's boundary
-    is well approximated by a low-order smooth curve).  T8 replaces this with
-    ridge detection + text-line curvature sign change.
+    median page height) is fitted by a cubic; a sharp corner leaves a larger
+    normalised residual than a smooth curved page.  Crease classification
+    itself uses the T8 dual evidence (ridge line + curvature sign change).
     """
     try:
         xs = curves.xs
@@ -126,15 +126,59 @@ def _boundary_kink_residual(curves) -> float | None:
     return float(max(residuals)) if residuals else None
 
 
-def build_features(cues, boundary_curves=None, cfg=None) -> dict:
+def build_features(
+    cues, boundary_curves=None, cfg=None, crease_evidence=None
+) -> dict:
     """Classifier feature dictionary from a ``CueResult`` and boundary curves.
 
     Starts from the T4 feature view (so all T4 feature names are present) and
-    adds the boundary-presence, boundary height-sag and boundary kink signals.
+    adds the boundary-presence, boundary height-sag and boundary kink signals
+    plus the T8 crease evidence features (``ridge_present``,
+    ``ridge_strength``, ``ridge_contrast``, ``ridge_support``, ``ridge_x``,
+    ``curvature_sign_change``, ``curvature_left``, ``curvature_right`` and
+    their signs).  ``crease_evidence`` is the dict returned by
+    :func:`cassiopeia.geom.crease.detect_crease_evidence`; without it the
+    crease features default to "no evidence".
     """
     features = dict(features_from_cues(cues, cfg))
     features["boundary_found"] = bool(cues.boundary_found)
     features["ridge_present"] = bool(cues.ridges)
+    features["ridge_strength"] = 0.0
+    features["ridge_contrast"] = 0.0
+    features["ridge_support"] = 0.0
+    features["ridge_x"] = None
+    features["curvature_sign_change"] = False
+    features["curvature_left"] = 0.0
+    features["curvature_right"] = 0.0
+    features["sign_left"] = 0
+    features["sign_right"] = 0
+    if isinstance(crease_evidence, dict):
+        features["ridge_present"] = bool(
+            crease_evidence.get("ridge_present", features["ridge_present"])
+        )
+        features["ridge_strength"] = float(
+            crease_evidence.get("ridge_strength", 0.0)
+        )
+        features["ridge_contrast"] = float(
+            crease_evidence.get("ridge_contrast", 0.0)
+        )
+        features["ridge_support"] = float(
+            crease_evidence.get("ridge_support", 0.0)
+        )
+        ridge_line = crease_evidence.get("ridge_line")
+        if isinstance(ridge_line, dict) and "x_at_mid" in ridge_line:
+            features["ridge_x"] = float(ridge_line["x_at_mid"])
+        features["curvature_sign_change"] = bool(
+            crease_evidence.get("curvature_sign_change", False)
+        )
+        features["curvature_left"] = float(
+            crease_evidence.get("curvature_left", 0.0)
+        )
+        features["curvature_right"] = float(
+            crease_evidence.get("curvature_right", 0.0)
+        )
+        features["sign_left"] = int(crease_evidence.get("sign_left", 0))
+        features["sign_right"] = int(crease_evidence.get("sign_right", 0))
     if boundary_curves is not None:
         features["boundary_height_sag"] = float(boundary_curves.height_sag)
         features["boundary_kink_residual"] = _boundary_kink_residual(boundary_curves)
@@ -223,65 +267,22 @@ def _curved_violations(features: dict, cfg: dict) -> dict:
 
 
 def _crease_evidence(features: dict, cfg: dict) -> tuple[bool, float]:
-    """Provisional crease-like evidence (T8 replaces this with ridge + sign change).
+    """Dual-evidence crease rule (T8).
 
-    Evidence sources available before T8:
-      * ``ridge_present`` (placeholder; cue backend currently always False),
-      * low curvature sign consistency at moderate curvature (both curvature
-        signs present strongly),
-      * both-sign curvature (near-zero signed mean with large absolute mean)
-        at moderate curvature,
-      * a sharp kink on the page top/bottom boundary curve that is large
-        relative to the text-line curvature (boundary-side crease signal).
-    The moderate-curvature window keeps the extreme fan curvature of cone-like
-    pages on the smoothly-curved branch.
+    A page is creased only when *both* independent evidences are present:
+      * an in-page ridge line (``ridge_present``: near-vertical dark/bright
+        ridge confirmed against its profile shoulders and across vertical
+        bands), and
+      * a text-line curvature sign change across that ridge
+        (``curvature_sign_change``: left and right baseline curvatures have
+        opposite signs with significant magnitude on both sides).
+
+    A ridge alone (e.g. a gutter shadow on a smoothly curved page) or opposite
+    curvature signs without a ridge are not creased.
     """
     ridge = bool(features.get("ridge_present"))
-    curv_abs = abs(_float(features.get("text_line_curvature_abs_mean")))
-    curv_mean = abs(_float(features.get("text_line_curvature_mean")))
-    sign_cons = _float(features.get("text_line_curvature_sign_consistency"), 1.0)
-    sign_min = max(_float(cfg["crease_sign_consistency_min"]), 1e-9)
-    curv_min = _float(cfg["crease_curvature_abs_min"])
-    curv_max = _float(cfg["crease_curvature_abs_max"])
-    both_ratio = _float(cfg["crease_both_signs_mean_ratio"])
-
-    evidence = 0.0
-    if ridge:
-        evidence = 1.0
-    in_window = curv_min <= curv_abs <= curv_max
-    if in_window:
-        low_sign = (sign_min - sign_cons) / sign_min
-        if low_sign > evidence:
-            evidence = low_sign
-        both_signs = curv_mean <= both_ratio * curv_abs
-        if both_signs and curv_abs > 0.0:
-            both_score = 1.0 - curv_mean / max(both_ratio * curv_abs, 1e-9)
-            if both_score > evidence and sign_cons < 1.0:
-                evidence = max(evidence, min(1.0, both_score * 0.5))
-
-    # Boundary-side kink evidence: the top/bottom boundary curve has a sharp
-    # kink (large cubic-fit residual) that is large relative to the text-line
-    # curvature.  Smoothly curved pages (cylinder/general/cone) do not.
-    kink = features.get("boundary_kink_residual")
-    sag = features.get("boundary_height_sag")
-    kink_min = _float(cfg["crease_boundary_kink_min"])
-    kink_ratio = _float(cfg["crease_boundary_kink_ratio"])
-    if (
-        kink is not None
-        and sag is not None
-        and _float(sag) >= _float(cfg["boundary_sag_zero_tol"])
-        and _float(kink) >= kink_min
-        and _float(kink) >= kink_ratio * curv_abs
-    ):
-        kink_score = (_float(kink) - kink_min) / max(kink_min, 1e-9)
-        if sag is not None and _float(sag) > 0.0 and kink / max(curv_abs, 1e-9) > 0:
-            ratio_score = (_float(kink) / max(curv_abs, 1e-9) - kink_ratio) / max(
-                kink_ratio, 1e-9
-            )
-            kink_score = max(kink_score, min(1.0, ratio_score))
-        evidence = max(evidence, min(1.0, kink_score))
-
-    evidence = _clip(evidence)
+    sign_change = bool(features.get("curvature_sign_change"))
+    evidence = 1.0 if (ridge and sign_change) else 0.0
     return bool(evidence > 0.0), evidence
 
 

@@ -321,6 +321,9 @@ def _extract_text_lines(ink, page_area, page_center_y, width, height, cue_cfg):
         if fit is None:
             continue
         fit["n_letters"] = len(points)
+        # Raw glyph bottom-centre points, kept for the T8 crease curvature
+        # evidence (the polyline ``points`` above are binned fit samples).
+        fit["glyph_points"] = [[float(px), float(py)] for px, py in points]
         lines.append(fit)
         covered_ink += ink_count
 
