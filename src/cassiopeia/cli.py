@@ -90,13 +90,19 @@ def _run_rectify(args, parser) -> int:
     except UnknownBackendError as exc:
         print(f"cassiopeia rectify: {exc}", file=sys.stderr)
         return 2
-    rectify_pdf(
-        args.input,
-        args.output,
-        args.log,
-        config,
-        page_size=args.page_size,
-    )
+    try:
+        rectify_pdf(
+            args.input,
+            args.output,
+            args.log,
+            config,
+            page_size=args.page_size,
+            truth=args.truth,
+            force_model=args.force_model,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"cassiopeia rectify: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 
