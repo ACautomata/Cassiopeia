@@ -90,6 +90,8 @@ def _run_rectify(args, parser) -> int:
         args.log,
         config,
         page_size=args.page_size,
+        jpeg_quality=args.jpeg,
+        demoire=args.demoire,
     )
     return 0
 
