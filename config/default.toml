@@ -1,0 +1,4 @@
+# Built-in defaults for Cassiopeia. Mirrors cassiopeia.config.DEFAULT_CONFIG.
+[pdf]
+min_dpi = 150.0
+min_page_coverage = 0.5
