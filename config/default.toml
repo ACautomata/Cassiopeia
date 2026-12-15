@@ -104,3 +104,9 @@ edge_inset_px = 0.5
 dark_canvas_max_mean = 100.0
 dark_canvas_border_uniformity_min = 0.5
 dark_canvas_background_tolerance = 25.0
+# Surface model selection + cone/general models (T6), appended at the end.
+model_tolerance = 0.002
+model_tolerance_cylinder = 0.0008
+model_tolerance_cone = 0.0015
+model_tolerance_general_developable = 0.001
+model_infeasible_residual = 1.0

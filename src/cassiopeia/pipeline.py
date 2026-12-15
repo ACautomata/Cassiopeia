@@ -15,11 +15,16 @@ from cassiopeia.cues import (
     score_quality,
 )
 from cassiopeia.geom import detect_page_boundary, rectify_flat
+from cassiopeia.geom.models import (
+    choose_surface_model,
+    evaluate_surface_models,
+    model_tolerance,
+    render_surface_model,
+)
 from cassiopeia.geom.unroll import (
     compute_truth_deviation,
     extract_boundary_curves,
     provisional_curved_signals,
-    unroll_cylinder,
 )
 from cassiopeia.logging_jsonl import write_jsonl
 from cassiopeia.pdf_io import (
@@ -119,76 +124,125 @@ def _apply_flat_geometry(rgb, config):
     return result.image, fields
 
 
-def _apply_cylinder_geometry(rgb, config, cues_before, curves, signals, truth_page):
-    """T5 cylinder unroll for a page judged non-planar.
+_SURFACE_METHODS = {
+    "cylinder": "cylinder_unroll",
+    "cone": "cone_unroll",
+    "general_developable": "general_developable_unroll",
+}
 
-    Returns ``(output_rgb, record_fields)`` or ``None`` when the model fit
-    fails (caller then falls back to the planar/passthrough path).
+
+def _apply_curved_geometry(
+    rgb, config, cues_before, curves, signals, truth_page, force_model=None
+):
+    """T5/T6 curved-page geometry: select a surface model simple-to-complex.
+
+    Candidate models are evaluated in the order cylinder -> cone ->
+    general_developable (``--force-model`` bypasses tolerance selection).
+    Returns ``(output_rgb, record_fields)`` or ``None`` when the selected
+    model is unavailable (caller then falls back to the planar path).
     """
     base = {
         "flags": [],
         "deformation_class": "smoothly_curved",
-        "surface_model": "cylinder",
+        "surface_model": None,
         "isometric_deviation": None,
         "model_residuals": {},
         "boundary_quad_residual": None,
         "boundary_rectangularity": None,
     }
-    # Provisional rule: everything judged non-planar goes to the cylinder
-    # unroller (surface-model selection is deferred to T6 / T7).
+    evaluation = evaluate_surface_models(
+        rgb,
+        config=config,
+        cues=cues_before,
+        curves=curves,
+    )
+    selection = choose_surface_model(evaluation, config, force_model=force_model)
+    residuals = dict(selection.residuals)
+    base["model_residuals"] = residuals
+    base["surface_model"] = selection.model_name
+    tolerance = None
+    if selection.model_name is not None:
+        tolerance = float(model_tolerance(config, selection.model_name))
+    selection_info = {
+        "model": selection.model_name,
+        "forced_model": bool(selection.forced),
+        "reason": selection.reason,
+        "tolerance": tolerance,
+        "model_residuals": residuals,
+        "model_fit": evaluation.fit_summary(),
+    }
+
+    # Cue-insufficient pages keep the T5 pass-through behaviour: the model
+    # residuals are still evaluated/logged, but the page is not unrolled.
     if cues_before is not None and not bool(cues_before.cue_sufficiency):
         base["flags"] = ["unfold_skipped"]
-        base["model_residuals"] = {"cylinder": None}
-        base["stages"] = {
-            "geometry": {
-                "method": "cylinder_unroll_skipped",
-                "reason": "cue_sufficiency false",
-                "dispatch": signals,
-                "boundary": curves.summary() if curves is not None else None,
-            }
+        geom = {
+            "method": (
+                f"{selection.model_name}_unroll_skipped"
+                if selection.model_name
+                else "surface_model_unroll_skipped"
+            ),
+            "reason": "cue_sufficiency false",
+            "dispatch": signals,
+            "boundary": curves.summary() if curves is not None else None,
+            "model_residuals": residuals,
+            "selection": selection_info,
         }
+        base["stages"] = {"geometry": geom}
         return rgb, base
 
-    result = unroll_cylinder(rgb, config, cues=cues_before, curves=curves)
+    result = render_surface_model(
+        rgb, config, curves, evaluation, selection.model_name
+    )
     if result is None:
         return None
 
-    geom = {"method": "cylinder_unroll", "dispatch": signals}
+    method = _SURFACE_METHODS.get(selection.model_name, "surface_model_unroll")
+    geom = {
+        "method": method,
+        "dispatch": signals,
+        "surface_model": selection.model_name,
+        "forced_model": bool(selection.forced),
+        "selection_reason": selection.reason,
+        "model_residuals": residuals,
+        "selection": selection_info,
+    }
     geom.update(result.model.diagnostics())
-    geom["boundary"] = result.curves.summary()
+    if curves is not None:
+        geom["boundary"] = curves.summary()
     truth_dev = compute_truth_deviation(result, truth_page) if truth_page else None
     if truth_dev is not None:
         geom["truth_deviation"] = truth_dev
         isometric_dev = float(truth_dev["normalized"])
     else:
-        isometric_dev = float(result.model.fit_rms_normalized)
+        isometric_dev = float(residuals[selection.model_name])
     geom["isometric_deviation"] = isometric_dev
 
     base["isometric_deviation"] = isometric_dev
-    base["model_residuals"] = {
-        "cylinder": float(result.model.fit_rms_normalized),
-        "cylinder_fit_rms_px": float(result.model.fit_rms_px),
-    }
     base["stages"] = {"geometry": geom}
     return result.image, base
 
 
-def _apply_geometry(record, input_rgb, config, cues_before, truth_page=None):
-    """Provisional geometry dispatch (T5 over T3).
+def _apply_geometry(
+    record, input_rgb, config, cues_before, truth_page=None, force_model=None
+):
+    """Provisional geometry dispatch (T6 surface models over T3/T5).
 
-    Pages with curved boundary/text signals are unrolled with the cylinder
-    model; flat pages go through T3 planar homography rectification
-    (T6/T7 replace this provisional dispatch later).
+    Pages with curved boundary/text signals are unrolled by the selected
+    surface model (cylinder -> cone -> general_developable, or forced); flat
+    pages go through T3 planar homography rectification (T7 replaces this
+    provisional dispatch).
     """
     rgb = np.asarray(input_rgb)
     curves = extract_boundary_curves(rgb, config)
     signals = provisional_curved_signals(cues_before, curves, config)
     if signals["curved"]:
-        cylinder = _apply_cylinder_geometry(
-            rgb, config, cues_before, curves, signals, truth_page
+        curved = _apply_curved_geometry(
+            rgb, config, cues_before, curves, signals, truth_page,
+            force_model=force_model,
         )
-        if cylinder is not None:
-            return cylinder
+        if curved is not None:
+            return curved
     output_rgb, fields = _apply_flat_geometry(rgb, config)
     fields = dict(fields)
     geom = dict(fields.get("stages", {}).get("geometry", {}))
@@ -322,7 +376,12 @@ def process_page(
     # T3/T5 geometry stage: planar homography for flat pages, cylindrical
     # isometric unrolling for pages judged non-planar.
     output_rgb, geometry_fields = _apply_geometry(
-        record, raster.rgb, config, before_result[0], truth_page=truth_page
+        record,
+        raster.rgb,
+        config,
+        before_result[0],
+        truth_page=truth_page,
+        force_model=force_model,
     )
     record["flags"].extend(geometry_fields.get("flags", []))
     record["deformation_class"] = geometry_fields.get("deformation_class")
