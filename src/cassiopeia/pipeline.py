@@ -16,10 +16,15 @@ from cassiopeia.cues import (
     score_quality,
 )
 from cassiopeia.geom import detect_page_boundary, rectify_flat
+from cassiopeia.geom.models import (
+    choose_surface_model,
+    evaluate_surface_models,
+    model_tolerance,
+    render_surface_model,
+)
 from cassiopeia.geom.unroll import (
     compute_truth_deviation,
     extract_boundary_curves,
-    unroll_cylinder,
 )
 from cassiopeia.logging_jsonl import write_jsonl
 from cassiopeia.pdf_io import (
@@ -120,71 +125,123 @@ def _apply_flat_geometry(rgb, config):
     return result.image, fields
 
 
-def _apply_cylinder_geometry(rgb, config, cues_before, curves, dispatch, truth_page):
-    """T5 cylinder unroll for a page judged curved (smoothly_curved/creased).
+_SURFACE_METHODS = {
+    "cylinder": "cylinder_unroll",
+    "cone": "cone_unroll",
+    "general_developable": "general_developable_unroll",
+}
 
-    Returns ``(output_rgb, record_fields)`` or ``None`` when the model fit
-    fails (caller then falls back to the planar/passthrough path).
+
+def _apply_curved_geometry(
+    rgb, config, cues_before, curves, signals, truth_page, force_model=None
+):
+    """T5/T6 curved-page geometry: select a surface model simple-to-complex.
+
+    Candidate models are evaluated in the order cylinder -> cone ->
+    general_developable (``--force-model`` bypasses tolerance selection).
+    Returns ``(output_rgb, record_fields)`` or ``None`` when the selected
+    model is unavailable (caller then falls back to the planar path).
     """
     base = {
         "flags": [],
         "deformation_class": "smoothly_curved",
-        "surface_model": "cylinder",
+        "surface_model": None,
         "isometric_deviation": None,
         "model_residuals": {},
         "boundary_quad_residual": None,
         "boundary_rectangularity": None,
     }
+    evaluation = evaluate_surface_models(
+        rgb,
+        config=config,
+        cues=cues_before,
+        curves=curves,
+    )
+    selection = choose_surface_model(evaluation, config, force_model=force_model)
+    residuals = dict(selection.residuals)
+    base["model_residuals"] = residuals
+    base["surface_model"] = selection.model_name
+    tolerance = None
+    if selection.model_name is not None:
+        tolerance = float(model_tolerance(config, selection.model_name))
+    selection_info = {
+        "model": selection.model_name,
+        "forced_model": bool(selection.forced),
+        "reason": selection.reason,
+        "tolerance": tolerance,
+        "model_residuals": residuals,
+        "model_fit": evaluation.fit_summary(),
+    }
+
+    # Cue-insufficient pages keep the T5 pass-through behaviour: the model
+    # residuals are still evaluated/logged, but the page is not unrolled.
     if cues_before is not None and not bool(cues_before.cue_sufficiency):
         base["flags"] = ["unfold_skipped"]
-        base["model_residuals"] = {"cylinder": None}
-        base["stages"] = {
-            "geometry": {
-                "method": "cylinder_unroll_skipped",
-                "reason": "cue_sufficiency false",
-                "dispatch": dispatch,
-                "boundary": curves.summary() if curves is not None else None,
-            }
+        geom = {
+            "method": (
+                f"{selection.model_name}_unroll_skipped"
+                if selection.model_name
+                else "surface_model_unroll_skipped"
+            ),
+            "reason": "cue_sufficiency false",
+            "dispatch": signals,
+            "boundary": curves.summary() if curves is not None else None,
+            "model_residuals": residuals,
+            "selection": selection_info,
         }
+        base["stages"] = {"geometry": geom}
         return rgb, base
 
-    result = unroll_cylinder(rgb, config, cues=cues_before, curves=curves)
+    result = render_surface_model(
+        rgb, config, curves, evaluation, selection.model_name
+    )
     if result is None:
         return None
 
-    geom = {"method": "cylinder_unroll", "dispatch": dispatch}
+    method = _SURFACE_METHODS.get(selection.model_name, "surface_model_unroll")
+    geom = {
+        "method": method,
+        "dispatch": signals,
+        "surface_model": selection.model_name,
+        "forced_model": bool(selection.forced),
+        "selection_reason": selection.reason,
+        "model_residuals": residuals,
+        "selection": selection_info,
+    }
+
     geom.update(result.model.diagnostics())
-    geom["boundary"] = result.curves.summary()
+    if curves is not None:
+        geom["boundary"] = curves.summary()
     truth_dev = compute_truth_deviation(result, truth_page) if truth_page else None
     if truth_dev is not None:
         geom["truth_deviation"] = truth_dev
         isometric_dev = float(truth_dev["normalized"])
     else:
-        isometric_dev = float(result.model.fit_rms_normalized)
+        isometric_dev = float(residuals[selection.model_name])
     geom["isometric_deviation"] = isometric_dev
 
     base["isometric_deviation"] = isometric_dev
-    base["model_residuals"] = {
-        "cylinder": float(result.model.fit_rms_normalized),
-        "cylinder_fit_rms_px": float(result.model.fit_rms_px),
-    }
     base["stages"] = {"geometry": geom}
     return result.image, base
 
 
-def _rectify_curved(rgb, config, cues_before, curves, classification, truth_page):
-    """Curved-surface dispatch hook (T6 fills in surface-model selection).
+def _rectify_curved(
+    rgb, config, cues_before, curves, classification, truth_page, force_model=None
+):
+    """Curved-surface dispatch hook: T7 class -> T6 surface-model selection.
 
-    T7 currently routes every smoothly-curved/creased page to the T5 cylinder
-    unroller; T6 will replace the body with model selection / ``--force-model``.
+    The classifier has already decided the page is curved (smoothly_curved or
+    creased); T6 evaluates cylinder -> cone -> general_developable (or honours
+    ``--force-model``) and renders the selected model.
     """
-    return _apply_cylinder_geometry(
+    return _apply_curved_geometry(
         rgb,
         config,
         cues_before,
         curves,
         classification.as_log(),
         truth_page,
+        force_model=force_model,
     )
 
 
@@ -196,11 +253,12 @@ def _apply_geometry(
     classification,
     curves,
     truth_page=None,
+    force_model=None,
 ):
-    """Classifier-driven geometry dispatch (T7).
+    """Classifier-driven geometry dispatch (T7) over T6 surface models.
 
     * flat -> T3 planar homography
-    * smoothly_curved -> curved branch (T5 cylinder for now, T6 selects model)
+    * smoothly_curved -> curved branch (T6 surface-model selection)
     * creased -> curved branch + ``crease_unhandled`` (provisional until T8)
     * unclassified -> boundary homography fallback if a boundary is found,
       else pass-through; both carry ``low_confidence``.
@@ -211,7 +269,13 @@ def _apply_geometry(
 
     if cls in ("smoothly_curved", "creased"):
         curved = _rectify_curved(
-            rgb, config, cues_before, curves, classification, truth_page
+            rgb,
+            config,
+            cues_before,
+            curves,
+            classification,
+            truth_page,
+            force_model=force_model,
         )
         if curved is not None:
             output_rgb, fields = curved
@@ -386,8 +450,8 @@ def process_page(
     if effective_dpi < float(config["pdf"]["min_dpi"]) - 1e-3:
         record["flags"].append("low_resolution")
 
-    # Probe cues on the input once; reused for provisional geometry dispatch
-    # and for the before-cues stage (after cues are computed on the output).
+    # Probe cues on the input once; reused for the T7 classifier features and
+    # for the before-cues stage (after cues are computed on the output).
     backend = get_backend(cfg=config)
     before_result = _extract_cues(backend, raster.rgb, config)
     truth_page = None
@@ -413,6 +477,7 @@ def process_page(
         classification,
         curves,
         truth_page=truth_page,
+        force_model=force_model,
     )
     record["flags"].extend(geometry_fields.get("flags", []))
     record["deformation_class"] = geometry_fields.get("deformation_class")

@@ -29,6 +29,7 @@ FEATURE_KEYS = (
     "boundary_kink_residual",
 )
 CLASSES = ("flat", "smoothly_curved", "creased", "unclassified")
+MODEL_NAMES = ("cylinder", "cone", "general_developable")
 
 
 def _no_photometric_config(tmp_path, extra=""):
@@ -210,7 +211,11 @@ def test_mixed_pdf_runs_one_to_one_and_logs_classifier_fields(tmp_path, run_cli)
     for rec, cls in zip(records, expected):
         _assert_classifier_log_fields(rec)
         assert rec["deformation_class"] == cls, rec
-        assert rec["surface_model"] == ("cylinder" if cls != "flat" else None)
+        if cls == "flat":
+            assert rec["surface_model"] is None
+        else:
+            # T6 selects the surface model (simple-to-complex) for curved pages.
+            assert rec["surface_model"] in MODEL_NAMES, rec
         if cls == "creased":
             assert "crease_unhandled" in rec["flags"], rec
         # T3/T4/T5 log fields are preserved.
@@ -265,8 +270,11 @@ def test_crease_pages_run_through_curved_branch(tmp_path, run_cli):
         # crease_unhandled flag (T8 replaces this with crease splitting).
         assert rec["deformation_class"] == "creased", rec
         assert "crease_unhandled" in rec["flags"], rec
-        assert rec["surface_model"] == "cylinder"
-        assert rec["stages"]["geometry"]["method"] == "cylinder_unroll"
+        # T6 selects a surface model for the curved branch of a creased page.
+        assert rec["surface_model"] in MODEL_NAMES, rec
+        assert rec["stages"]["geometry"]["method"] == (
+            f"{rec['surface_model']}_unroll"
+        )
 
 
 def test_classifier_rules_are_pure_and_handle_crease_evidence():
