@@ -28,8 +28,9 @@ def test_three_page_raster_pdf_preserves_pages_pixels_mediabox_and_log(tmp_path,
     save_pdf(in_pdf, lambda doc: [add_raster_page(doc, img) for img in images])
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
+    config = _no_photometric_config(tmp_path)
 
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     assert out_pdf.exists()
@@ -61,11 +62,25 @@ def test_three_page_raster_pdf_preserves_pages_pixels_mediabox_and_log(tmp_path,
     assert len(records) == 3
     for i, rec in enumerate(records):
         assert rec["page_index"] == i
-        assert rec["flags"] == []
+        # Full-bleed pattern raster has no page border -> T3 boundary_not_found passthrough.
+        assert rec["flags"] == ["boundary_not_found"]
         assert isinstance(rec["processing_time_ms"], (int, float))
         assert rec["processing_time_ms"] >= 0
         assert rec["error"] is None
 
+
+
+def _no_photometric_config(tmp_path):
+    """Config isolating T1's pixel-exact extraction/writing contract.
+
+    With T9 integrated, default rectify photometrically processes raster
+    pages (binarization/G4/MRC for monochrome, background flattening for
+    color), so pixel-exact roundtrip tests disable the photometric stage via
+    `[photometric] enabled = false`. T1 still tests its own layer here.
+    """
+    cfg = tmp_path / "no_photometric.toml"
+    cfg.write_text("[photometric]\nenabled = false\n", encoding="utf-8")
+    return cfg
 
 
 @pytest.mark.parametrize(
@@ -135,7 +150,8 @@ def test_raster_page_with_text_layer_drops_text_and_flags(tmp_path, run_cli):
 
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    config = _no_photometric_config(tmp_path)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     out_doc = pymupdf.open(str(out_pdf))
@@ -144,7 +160,7 @@ def test_raster_page_with_text_layer_drops_text_and_flags(tmp_path, run_cli):
     assert np.array_equal(rendered, img)
     records = read_log(log)
     assert len(records) == 1
-    assert records[0]["flags"] == ["text_layer_dropped"]
+    assert records[0]["flags"] == ["text_layer_dropped", "boundary_not_found"]
 
 
 def test_corrupt_page_passes_through_with_error_and_other_pages_normal(tmp_path, run_cli):
@@ -163,7 +179,8 @@ def test_corrupt_page_passes_through_with_error_and_other_pages_normal(tmp_path,
     save_pdf(in_pdf, build)
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    config = _no_photometric_config(tmp_path)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     out_doc = pymupdf.open(str(out_pdf))
@@ -180,8 +197,8 @@ def test_corrupt_page_passes_through_with_error_and_other_pages_normal(tmp_path,
     records = read_log(log)
     assert len(records) == 3
     assert [rec["page_index"] for rec in records] == [0, 1, 2]
-    assert records[0]["flags"] == [] and records[0]["error"] is None
-    assert records[2]["flags"] == [] and records[2]["error"] is None
+    assert records[0]["flags"] == ["boundary_not_found"] and records[0]["error"] is None
+    assert records[2]["flags"] == ["boundary_not_found"] and records[2]["error"] is None
     assert records[1]["flags"] == ["corrupted"]
     assert isinstance(records[1]["error"], str) and records[1]["error"]
 
@@ -199,14 +216,15 @@ def test_low_resolution_page_flagged_by_default_threshold(tmp_path, run_cli):
     )
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
+    config = _no_photometric_config(tmp_path)
 
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     records = read_log(log)
     assert len(records) == 2
-    assert records[0]["flags"] == []
-    assert records[1]["flags"] == ["low_resolution"]
+    assert records[0]["flags"] == ["boundary_not_found"]
+    assert records[1]["flags"] == ["low_resolution", "boundary_not_found"]
     # Flagged page still produces pixel-exact output.
     out_doc = pymupdf.open(str(out_pdf))
     for index, img in [(0, normal), (1, low_res)]:
@@ -263,7 +281,7 @@ def test_repo_default_toml_matches_no_config_defaults(tmp_path, run_cli):
     )
     assert result.returncode == 0, result.stderr
 
-    assert read_log(log_default)[0]["flags"] == ["low_resolution"]
+    assert read_log(log_default)[0]["flags"] == ["low_resolution", "boundary_not_found"]
     assert read_log(log_toml)[0]["flags"] == read_log(log_default)[0]["flags"]
 
 
@@ -283,8 +301,9 @@ def test_mixed_document_logs_one_line_per_page_in_input_order(tmp_path, run_cli)
     save_pdf(in_pdf, build)
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
+    config = _no_photometric_config(tmp_path)
 
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     in_doc = pymupdf.open(str(in_pdf))
@@ -306,11 +325,11 @@ def test_mixed_document_logs_one_line_per_page_in_input_order(tmp_path, run_cli)
     records = read_log(log)
     assert [rec["page_index"] for rec in records] == list(range(5))
     expected_flags = [
-        set(),
+        {"boundary_not_found"},
         {"vector"},
-        {"text_layer_dropped", "low_resolution"},
+        {"text_layer_dropped", "low_resolution", "boundary_not_found"},
         {"corrupted"},
-        {"text_layer_dropped"},
+        {"text_layer_dropped", "boundary_not_found"},
     ]
     for rec, expected in zip(records, expected_flags):
         assert isinstance(rec["flags"], list)
@@ -382,8 +401,9 @@ def test_jpeg_encoded_embedded_raster_is_extracted_and_written_as_flate(
     save_pdf(in_pdf, lambda doc: add_jpeg_raster_page(doc, img))
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
+    config = _no_photometric_config(tmp_path)
 
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     out_doc = pymupdf.open(str(out_pdf))
@@ -392,4 +412,4 @@ def test_jpeg_encoded_embedded_raster_is_extracted_and_written_as_flate(
     imgs = out_doc[0].get_images(full=True)
     assert len(imgs) == 1
     assert out_doc.xref_get_key(imgs[0][0], "Filter")[1] == "/FlateDecode"
-    assert read_log(log)[0]["flags"] == []
+    assert read_log(log)[0]["flags"] == ["boundary_not_found"]

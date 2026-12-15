@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import re
 import zlib
 from dataclasses import dataclass
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 import pymupdf
+from PIL import Image
 
 _PAGE_SIZE_RE = re.compile(
     r"^\s*(\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.\d+)?)\s*(mm)?\s*$",
@@ -171,3 +173,160 @@ def passthrough_page(out_doc, in_doc, page_index, page_size=None):
         out_page = out_doc[len(out_doc) - 1]
         out_page.set_mediabox(pymupdf.Rect(0.0, 0.0, page_size[0], page_size[1]))
     return out_doc[len(out_doc) - 1]
+
+
+# ---------------------------------------------------------------------------
+# T9 photometric output writers (G4 1-bit, MRC, DCT/JPEG, grayscale base)
+# ---------------------------------------------------------------------------
+
+
+def _new_image_xobject(
+    doc,
+    width: int,
+    height: int,
+    data: bytes,
+    filter_name: str,
+    *,
+    colorspace: str | None = "/DeviceRGB",
+    bits_per_component: int = 8,
+    decode_parms: str | None = None,
+    image_mask: bool = False,
+):
+    """Create a manual Image XObject with an explicit Filter key.
+
+    `update_stream(compress=False)` is used everywhere so the caller controls
+    the exact compressed bytes and Filter (Flate zlib data, G4 strip, JPEG).
+    """
+    xref = doc.get_new_xref()
+    doc.update_object(xref, "<< /Type /XObject /Subtype /Image >>")
+    doc.update_stream(xref, data, compress=False)
+    doc.xref_set_key(xref, "Subtype", "/Image")
+    doc.xref_set_key(xref, "Width", str(int(width)))
+    doc.xref_set_key(xref, "Height", str(int(height)))
+    if image_mask:
+        doc.xref_set_key(xref, "ImageMask", "true")
+        doc.xref_set_key(xref, "BitsPerComponent", "1")
+    else:
+        doc.xref_set_key(xref, "ColorSpace", colorspace)
+        doc.xref_set_key(xref, "BitsPerComponent", str(int(bits_per_component)))
+    doc.xref_set_key(xref, "Filter", filter_name)
+    if decode_parms is not None:
+        doc.xref_set_key(xref, "DecodeParms", decode_parms)
+    return xref
+
+
+def _g4_strip_bytes(bits: np.ndarray) -> bytes:
+    """Encode a binary image (0 = ink/black, 255 = paper/white) as CCITT G4.
+
+    Pillow writes a Group4 TIFF; the strip bytes are extracted via IFD tags
+    273 (StripOffsets) and 279 (StripByteCounts).
+    """
+    bits = np.ascontiguousarray(bits, dtype=np.uint8)
+    buffer = io.BytesIO()
+    Image.fromarray(bits, mode="L").convert("1", dither=Image.Dither.NONE).save(
+        buffer, format="TIFF", compression="group4"
+    )
+    tiff = buffer.getvalue()
+    image = Image.open(io.BytesIO(tiff))
+    offsets = image.tag_v2[273]
+    counts = image.tag_v2[279]
+    if not isinstance(offsets, (tuple, list)):
+        offsets = (offsets,)
+    if not isinstance(counts, (tuple, list)):
+        counts = (counts,)
+    return b"".join(tiff[o : o + c] for o, c in zip(offsets, counts))
+
+
+def _g4_decode_parms(width: int, height: int) -> str:
+    return (
+        f"<< /K -1 /Columns {int(width)} /Rows {int(height)} /BlackIs1 true >>"
+    )
+
+
+def write_g4_image_page(doc, bits: np.ndarray, width_pt: float, height_pt: float):
+    """Append a page showing a 1-bit CCITT G4 image (0=ink black, 255=white)."""
+    height, width = bits.shape[:2]
+    page = doc.new_page(width=width_pt, height=height_pt)
+    xref = _new_image_xobject(
+        doc,
+        width,
+        height,
+        _g4_strip_bytes(bits),
+        "/CCITTFaxDecode",
+        colorspace="/DeviceGray",
+        bits_per_component=1,
+        decode_parms=_g4_decode_parms(width, height),
+    )
+    page.insert_image(page.rect, xref=xref, keep_proportion=False)
+    return page
+
+
+def write_jpeg_image_page(
+    doc, jpeg_bytes: bytes, width: int, height: int, width_pt: float, height_pt: float
+):
+    """Append a page showing pre-encoded JPEG bytes as a DCT Image XObject."""
+    page = doc.new_page(width=width_pt, height=height_pt)
+    xref = _new_image_xobject(
+        doc,
+        width,
+        height,
+        jpeg_bytes,
+        "/DCTDecode",
+        colorspace="/DeviceRGB",
+        bits_per_component=8,
+    )
+    page.insert_image(page.rect, xref=xref, keep_proportion=False)
+    return page
+
+
+def write_mrc_page(
+    doc,
+    base_gray: np.ndarray,
+    stencil_bits: np.ndarray,
+    width_pt: float,
+    height_pt: float,
+):
+    """Append an MRC page: Flate grayscale base + G4 1-bit foreground stencil.
+
+    `stencil_bits` uses 0 = black ink (painted over the base via an ImageMask)
+    and 255 = transparent.
+    """
+    height, width = base_gray.shape[:2]
+    page = doc.new_page(width=width_pt, height=height_pt)
+    base_xref = _new_image_xobject(
+        doc,
+        width,
+        height,
+        zlib.compress(np.ascontiguousarray(base_gray, dtype=np.uint8).tobytes()),
+        "/FlateDecode",
+        colorspace="/DeviceGray",
+        bits_per_component=8,
+    )
+    page.insert_image(page.rect, xref=base_xref, keep_proportion=False)
+    mask_xref = _new_image_xobject(
+        doc,
+        width,
+        height,
+        _g4_strip_bytes(stencil_bits),
+        "/CCITTFaxDecode",
+        decode_parms=_g4_decode_parms(width, height),
+        image_mask=True,
+    )
+    page.insert_image(page.rect, xref=mask_xref, keep_proportion=False)
+    return page
+
+
+def write_photometric_page(doc, result, width_pt: float, height_pt: float):
+    """Write a `photo.PhotometricResult` as an output PDF page."""
+    if result.mode == "color":
+        height, width = result.rgb.shape[:2]
+        if result.jpeg_bytes is not None:
+            return write_jpeg_image_page(
+                doc, result.jpeg_bytes, width, height, width_pt, height_pt
+            )
+        return write_image_page(doc, result.rgb, width_pt, height_pt)
+    if result.mode == "g4":
+        return write_g4_image_page(doc, result.bits, width_pt, height_pt)
+    if result.mode == "mrc":
+        return write_mrc_page(doc, result.gray, result.bits, width_pt, height_pt)
+    raise ValueError(f"unknown photometric output mode {result.mode!r}")

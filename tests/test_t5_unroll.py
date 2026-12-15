@@ -41,12 +41,23 @@ def _synth(run_cli, tmp_path, family, pages, seed, content="text", name="synth")
     return pdf, truth
 
 
-def _rectify(run_cli, tmp_path, in_pdf, truth=None, name="rectified"):
+def _no_photometric_config(tmp_path):
+    """Isolate T5 geometry from the T9 photometric stage (pixel comparisons)."""
+    path = tmp_path / "t5_no_photometric.toml"
+    path.write_text("[photometric]\nenabled = false\n", encoding="utf-8")
+    return path
+
+
+def _rectify(
+    run_cli, tmp_path, in_pdf, truth=None, name="rectified", isolate_photometric=False
+):
     out_pdf = tmp_path / f"{name}.pdf"
     log = tmp_path / f"{name}.jsonl"
     args = ["rectify", in_pdf, "-o", out_pdf, "--log", log]
     if truth is not None:
         args += ["--truth", truth]
+    if isolate_photometric:
+        args += ["--config", _no_photometric_config(tmp_path)]
     result = run_cli(*args)
     assert result.returncode == 0, result.stderr
     return out_pdf, read_log(log)
@@ -79,7 +90,12 @@ def test_cylinder_pages_unrolled_isometrically_within_tolerance(tmp_path, run_cl
         )
         truth = json.loads(truth_path.read_text(encoding="utf-8"))
         out_pdf, recs = _rectify(
-            run_cli, tmp_path, pdf, truth=truth_path, name=f"cyl_out_s{seed}"
+            run_cli,
+            tmp_path,
+            pdf,
+            truth=truth_path,
+            name=f"cyl_out_s{seed}",
+            isolate_photometric=True,
         )
         assert len(recs) == PAGES_PER_SEED
         out_doc = pymupdf.open(str(out_pdf))
@@ -128,7 +144,12 @@ def test_blank_cylinder_page_skips_unfold_and_passes_through(tmp_path, run_cli):
         run_cli, tmp_path, "cylinder", 3, seed=4, content="blank", name="blank"
     )
     out_pdf, records = _rectify(
-        run_cli, tmp_path, pdf, truth=truth_path, name="blank_out"
+        run_cli,
+        tmp_path,
+        pdf,
+        truth=truth_path,
+        name="blank_out",
+        isolate_photometric=True,
     )
     assert len(records) == 3
     import pymupdf
