@@ -394,6 +394,7 @@ def _apply_crease_geometry(
         int(width_img),
         cues=cues_before,
         config=config,
+        center_x=crease_x,
     )
     if model is None:
         return None
