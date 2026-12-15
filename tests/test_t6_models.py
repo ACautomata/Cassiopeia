@@ -305,3 +305,6 @@ def test_curved_pages_with_low_cues_still_skip_unfold(tmp_path, run_cli):
     for rec in recs:
         assert rec["cue_sufficiency"] is False
         assert "unfold_skipped" in rec["flags"], rec
+        assert rec["color_type"] is None
+        assert "photometric_skipped" in rec["photometric_flags"]
+        assert rec["stages"]["photometric"].get("skipped") is True

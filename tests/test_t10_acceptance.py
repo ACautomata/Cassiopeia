@@ -8,7 +8,7 @@ release criteria:
 * isometric deviation within tolerance on >= 95% of pages;
 * deformation-class classification accuracy >= 95%;
 * rectification quality score after > before on every page;
-* complete per-page log schema (DESIGN.md log schema);
+* complete per-page log schema (the v1 per-page JSONL log schema, spec issue #2);
 * sample-PDF manual spot-check record (or TODO when no sample is available).
 """
 
@@ -197,16 +197,26 @@ def _verify_report_against_artifacts(workdir, report, pages):
         elif cls == "flat":
             assert rec["surface_model"] is None
         if cls == "creased":
-            assert rec["surface_model"] in MODEL_NAMES
+            # Surface models are logged per block for creased pages.
+            assert rec["surface_model"] is None
+            assert rec["stages"]["geometry"]["surface_model"] is None
             residuals = rec["model_residuals"]
-            assert rec["surface_model"] in residuals
-            assert isinstance(residuals[rec["surface_model"]], (int, float))
-            assert math.isfinite(float(residuals[rec["surface_model"]]))
+            assert isinstance(residuals, dict)
+            for value in residuals.values():
+                assert isinstance(value, (int, float))
+                assert math.isfinite(float(value))
             cl = rec["crease_line"]
             assert isinstance(cl, dict)
             assert len(cl["blocks"]) == 2
             for key in ("point", "direction", "x_at_mid", "blocks"):
                 assert key in cl
+            for block in cl["blocks"]:
+                assert block["surface_model"] in (None,) + MODEL_NAMES, block
+                if block["deformation_class"] == "smoothly_curved":
+                    assert block["surface_model"] in MODEL_NAMES, block
+            assert rec["boundary_quad_residual"] is not None
+            assert rec["boundary_rectangularity"] is not None
+            assert 0.0 <= float(rec["boundary_rectangularity"]) <= 1.0
             assert rec["stages"]["geometry"]["method"] == "crease_split_unroll"
         else:
             assert rec["crease_line"] is None
@@ -445,6 +455,12 @@ def test_acceptance_module_entry_records_sample_spot_check(tmp_path, run_cli):
     broken = copy.deepcopy(creased)
     broken["crease_line"] = None
     assert any("crease_line" in err for err in validate_log_record(broken))
+
+    broken = copy.deepcopy(creased)
+    broken["surface_model"] = "general_developable"
+    assert any(
+        "surface_model" in err for err in validate_log_record(broken)
+    )
 
     broken = copy.deepcopy(flat)
     broken["quality_score"] = 0.5

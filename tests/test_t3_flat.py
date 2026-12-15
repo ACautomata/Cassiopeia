@@ -462,6 +462,26 @@ def test_pages_without_page_boundary_pass_through_with_flag(tmp_path, run_cli):
     in_doc.close()
 
 
+def test_borderless_flat_page_skips_photometry_under_default_config(tmp_path, run_cli):
+    edge_to_edge_text = render_flat_page("text", W, H, seed=5)
+    in_pdf = tmp_path / "borderless_text.pdf"
+    save_pdf(in_pdf, lambda doc: add_raster_page(doc, edge_to_edge_text))
+    out_pdf = tmp_path / "out.pdf"
+    log_path = tmp_path / "pages.jsonl"
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log_path)
+    assert result.returncode == 0, result.stderr
+    rec = read_log(log_path)[0]
+    assert rec["deformation_class"] == "flat"
+    assert "boundary_not_found" in rec["flags"]
+    assert rec["color_type"] is None
+    assert "photometric_skipped" in rec["photometric_flags"]
+    assert rec["stages"]["photometric"].get("skipped") is True
+    out_doc = pymupdf.open(str(out_pdf))
+    restored = render_at_image_resolution(out_doc, 0, edge_to_edge_text)
+    out_doc.close()
+    assert np.array_equal(restored, edge_to_edge_text)
+
+
 def test_mixed_flat_and_borderless_pages_log_independently(tmp_path, run_cli):
     pages = generate_pages("similarity", 2, seed=21, content="text")
     flat_image = pages[0].image_rgb

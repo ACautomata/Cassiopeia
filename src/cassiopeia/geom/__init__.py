@@ -23,7 +23,6 @@ from cassiopeia.geom.models import (
     GeneralUnrollResult,
     ModelEvaluation,
     ModelSelection,
-    SurfaceModelSelection,
     build_general_model,
     choose_surface_model,
     evaluate_surface_models,
@@ -33,7 +32,6 @@ from cassiopeia.geom.models import (
     render_surface_model,
     unroll_cone,
     unroll_general,
-    unroll_surface_model,
 )
 from cassiopeia.geom.unroll import (
     BoundaryCurves,
@@ -58,7 +56,6 @@ __all__ = [
     "MODEL_NAMES",
     "ModelEvaluation",
     "ModelSelection",
-    "SurfaceModelSelection",
     "UnrollMapping",
     "UnrollResult",
     "build_general_model",
@@ -79,5 +76,4 @@ __all__ = [
     "unroll_cone",
     "unroll_cylinder",
     "unroll_general",
-    "unroll_surface_model",
 ]

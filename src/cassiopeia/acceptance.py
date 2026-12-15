@@ -16,7 +16,7 @@ under the ``acceptance`` section):
   the truth deformation field, normalised by the output diagonal);
 * deformation-class accuracy >= 95% against the truth family mapping;
 * rectification quality score ``after > before`` on every page;
-* per-page log field completeness against the DESIGN.md log schema, including
+* per-page log field completeness against the the v1 per-page JSONL log schema (spec issue #2), including
   class-conditional fields;
 * sample-PDF 20-page manual spot-check record (recorded as TODO when no sample
   PDF is supplied).
@@ -59,7 +59,7 @@ EXPECTED_CLASS_BY_FAMILY = {
 DEFORMATION_CLASSES = ("flat", "smoothly_curved", "creased", "unclassified")
 MODEL_NAMES = ("cylinder", "cone", "general_developable")
 
-# DESIGN.md log schema fields, present on every page record.
+# the v1 per-page JSONL log schema (spec issue #2) fields, present on every page record.
 REQUIRED_LOG_FIELDS = (
     "page_index",
     "flags",
@@ -118,7 +118,6 @@ ALLOWED_FLAGS = frozenset(
         "low_confidence",
         "boundary_not_found",
         "unfold_skipped",
-        "crease_unhandled",
         "crease_fallback",
         "demoire_applied",
         "photometric_skipped",
@@ -232,7 +231,7 @@ def validate_log_record(
 ):
     """Return a list of log-schema errors for one per-page record.
 
-    Checks every DESIGN.md log Schema field, the nested feature/stage fields
+    Checks every the v1 per-page JSONL log schema field, the nested feature/stage fields
     used by the classifier and geometry dispatch, and the class-conditional
     fields (surface model, model residuals, crease line, truth deviation).
     """
@@ -371,18 +370,48 @@ def validate_log_record(
                 "smoothly_curved page with truth missing isometric_deviation"
             )
     elif deformation_class == "creased":
-        if surface_model not in MODEL_NAMES:
-            errors.append("creased page requires a surface_model")
+        if surface_model is not None:
+            errors.append(
+                "creased page must not declare a top-level surface_model"
+            )
         if crease_line is None:
             errors.append("creased page requires a crease_line")
-        if isinstance(residuals, dict) and surface_model in MODEL_NAMES:
-            # Creased pages fit the stitched general_developable blocks; the
-            # residual for the chosen surface model is the logged fit quality.
-            value = residuals.get(surface_model)
-            if not _is_num(value) or float(value) < 0.0:
-                errors.append(
-                    f"model_residuals missing numeric {surface_model}"
-                )
+        elif isinstance(crease_line.get("blocks"), list):
+            for block in crease_line["blocks"]:
+                if not isinstance(block, dict):
+                    errors.append("crease_line.blocks entries must be objects")
+                    continue
+                block_class = block.get("deformation_class")
+                if block_class not in DEFORMATION_CLASSES:
+                    errors.append(
+                        "crease_line block deformation_class is not a known class"
+                    )
+                block_model = block.get("surface_model")
+                if block_model is not None and block_model not in MODEL_NAMES:
+                    errors.append(
+                        "crease_line block surface_model is not a known model"
+                    )
+                elif block_class == "smoothly_curved" and block_model not in MODEL_NAMES:
+                    errors.append(
+                        "smoothly_curved crease_line block requires a surface_model"
+                    )
+                block_residuals = block.get("model_residuals")
+                if block_residuals is not None and not isinstance(
+                    block_residuals, dict
+                ):
+                    errors.append(
+                        "crease_line block model_residuals must be an object"
+                    )
+        if isinstance(residuals, dict):
+            for name, value in residuals.items():
+                if name not in MODEL_NAMES:
+                    errors.append(
+                        "model_residuals contains an unknown model"
+                    )
+                elif not _is_num(value) or float(value) < 0.0:
+                    errors.append(
+                        f"model_residuals missing numeric {name}"
+                    )
         if truth_available and isometric_deviation is None:
             errors.append("creased page with truth missing isometric_deviation")
     return errors

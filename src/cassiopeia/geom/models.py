@@ -63,12 +63,13 @@ from cassiopeia.geom.unroll import (
     CylinderModel,
     UnrollMapping,
     UnrollResult,
-    _as_rgb,
-    _cfg as _unroll_cfg,
-    _interpolation_flag,
     extract_boundary_curves,
     fit_cylinder_model,
+    geometry_cfg,
+    interpolation_flag,
 )
+
+from cassiopeia.geom.utils import as_rgb
 
 MODEL_NAMES = ("cylinder", "cone", "general_developable")
 
@@ -105,8 +106,8 @@ _CONE_STARTS = (
 )
 
 
-def _model_cfg(config) -> dict:
-    merged = dict(_unroll_cfg(config))
+def model_cfg(config) -> dict:
+    merged = dict(geometry_cfg(config))
     if isinstance(config, dict):
         section = config.get("geometry")
         if isinstance(section, dict):
@@ -140,8 +141,8 @@ def extract_page_contour_points(
     outer contour of the page on a dark canvas, or ``None`` when the image has
     no dark canvas border / no large page component.
     """
-    cfg = _model_cfg(config)
-    rgb = _as_rgb(image)
+    cfg = model_cfg(config)
+    rgb = as_rgb(image)
     height, width = rgb.shape[:2]
     if height < 16 or width < 16:
         return None
@@ -373,9 +374,9 @@ def fit_cone_model(
     Returns ``(model_or_None, normalized_residual)``.  When the fit cannot be
     evaluated the normalized residual is the configured infeasible fallback.
     """
-    cfg = _model_cfg(config)
+    cfg = model_cfg(config)
     fallback = float(cfg["model_infeasible_residual"])
-    rgb = _as_rgb(image)
+    rgb = as_rgb(image)
     height_img, width_img = rgb.shape[:2]
     width = int(width_out if width_out is not None else width_img)
     height = int(height_out if height_out is not None else height_img)
@@ -473,13 +474,13 @@ def fit_cone_model(
 
 
 def _render_cone(rgb, model: ConeModel, config) -> ConeUnrollResult:
-    inset = float(_model_cfg(config).get("edge_inset_px", 0.5))
+    inset = float(model_cfg(config).get("edge_inset_px", 0.5))
     map_x, map_y = model.remap_maps(inset_px=inset)
     rectified = cv2.remap(
         np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
         map_x,
         map_y,
-        interpolation=_interpolation_flag(config),
+        interpolation=interpolation_flag(config),
         borderMode=cv2.BORDER_REPLICATE,
     )
     return ConeUnrollResult(
@@ -499,7 +500,7 @@ def unroll_cone(
     height_out: int | None = None,
 ) -> ConeUnrollResult | None:
     """Unroll a cone page with the fitted polar model (one ``cv2.remap``)."""
-    rgb = _as_rgb(image)
+    rgb = as_rgb(image)
     if width_out is None:
         width_out = rgb.shape[1]
     if height_out is None:
@@ -635,7 +636,7 @@ def build_general_model(
     boundary height profile is incompatible with a vertical-ruling developable
     such as a cone); the returned residual is then the infeasible fallback.
     """
-    cfg = _model_cfg(config)
+    cfg = model_cfg(config)
     fallback = float(cfg["model_infeasible_residual"])
     if curves is None or width_out <= 0 or height_out <= 0:
         return None, fallback
@@ -742,13 +743,13 @@ def build_general_model(
 def _render_general(
     rgb, model: GeneralModel, curves: BoundaryCurves | None, config
 ) -> GeneralUnrollResult:
-    inset = float(_model_cfg(config).get("edge_inset_px", 0.5))
+    inset = float(model_cfg(config).get("edge_inset_px", 0.5))
     map_x, map_y = model.remap_maps(inset_px=inset)
     rectified = cv2.remap(
         np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
         map_x,
         map_y,
-        interpolation=_interpolation_flag(config),
+        interpolation=interpolation_flag(config),
         borderMode=cv2.BORDER_REPLICATE,
     )
     return GeneralUnrollResult(
@@ -770,7 +771,7 @@ def unroll_general(
     height_out: int | None = None,
 ) -> GeneralUnrollResult | None:
     """Unroll a general-developable page (one ``cv2.remap``)."""
-    rgb = _as_rgb(image)
+    rgb = as_rgb(image)
     if width_out is None:
         width_out = rgb.shape[1]
     if height_out is None:
@@ -842,18 +843,6 @@ class ModelSelection:
     reason: str
 
 
-@dataclass
-class SurfaceModelSelection:
-    """Complete selection + rendered result for a curved page."""
-
-    model_name: str | None
-    result: UnrollResult | ConeUnrollResult | GeneralUnrollResult | None
-    residuals: dict[str, float]
-    forced: bool
-    reason: str
-    evaluation: ModelEvaluation
-
-
 def _render_cylinder(
     rgb,
     config,
@@ -863,13 +852,13 @@ def _render_cylinder(
     height_out: int,
 ) -> UnrollResult:
     mapping = UnrollMapping.from_model(model, curves, width_out, height_out)
-    inset = float(_model_cfg(config).get("edge_inset_px", 0.5))
+    inset = float(model_cfg(config).get("edge_inset_px", 0.5))
     map_x, map_y = mapping.remap_maps(inset_px=inset)
     rectified = cv2.remap(
         np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
         map_x,
         map_y,
-        interpolation=_interpolation_flag(config),
+        interpolation=interpolation_flag(config),
         borderMode=cv2.BORDER_REPLICATE,
     )
     return UnrollResult(
@@ -888,11 +877,12 @@ def evaluate_surface_models(
     curves: BoundaryCurves | None = None,
     width_out: int | None = None,
     height_out: int | None = None,
+    center_x: float | None = None,
 ) -> ModelEvaluation:
     """Fit/evaluate all three candidate surface models and their residuals."""
-    cfg = _model_cfg(config)
+    cfg = model_cfg(config)
     fallback = float(cfg["model_infeasible_residual"])
-    rgb = _as_rgb(image)
+    rgb = as_rgb(image)
     if width_out is None:
         width_out = rgb.shape[1]
     if height_out is None:
@@ -930,6 +920,7 @@ def evaluate_surface_models(
             rgb.shape[1],
             cues=cues,
             config=config,
+            center_x=center_x,
         )
     general_residual = _finite_residual(general_residual, fallback)
 
@@ -951,7 +942,7 @@ def evaluate_surface_models(
 
 def model_tolerance(config, model_name: str) -> float:
     """Tolerance on the normalized residual for ``model_name``."""
-    cfg = _model_cfg(config)
+    cfg = model_cfg(config)
     key = f"model_tolerance_{model_name}"
     if key in cfg and cfg[key] is not None:
         return float(cfg[key])
@@ -1022,7 +1013,7 @@ def render_surface_model(
     """
     if model_name not in MODEL_NAMES:
         return None
-    rgb = _as_rgb(image)
+    rgb = as_rgb(image)
     models = evaluation.models()
     model = models.get(model_name)
     if model is None:
@@ -1043,54 +1034,6 @@ def render_surface_model(
     return _render_general(rgb, model, curves, config)
 
 
-def unroll_surface_model(
-    image,
-    config=None,
-    cues=None,
-    curves: BoundaryCurves | None = None,
-    force_model: str | None = None,
-    width_out: int | None = None,
-    height_out: int | None = None,
-) -> SurfaceModelSelection:
-    """Evaluate candidates, select simple-to-complex (or forced), and unroll."""
-    if force_model is not None and force_model not in MODEL_NAMES:
-        raise ValueError(
-            f"unknown surface model {force_model!r}; expected one of "
-            f"{', '.join(MODEL_NAMES)}"
-        )
-    rgb = _as_rgb(image)
-    if width_out is None:
-        width_out = rgb.shape[1]
-    if height_out is None:
-        height_out = rgb.shape[0]
-    evaluation = evaluate_surface_models(
-        rgb,
-        config=config,
-        cues=cues,
-        curves=curves,
-        width_out=width_out,
-        height_out=height_out,
-    )
-    selection = choose_surface_model(evaluation, config, force_model=force_model)
-    result = None
-    if selection.model_name is not None:
-        result = render_surface_model(
-            rgb,
-            config,
-            evaluation.curves,
-            evaluation,
-            selection.model_name,
-        )
-    return SurfaceModelSelection(
-        model_name=selection.model_name if result is not None else None,
-        result=result,
-        residuals=selection.residuals,
-        forced=selection.forced,
-        reason=selection.reason if result is not None else "model_unavailable",
-        evaluation=evaluation,
-    )
-
-
 __all__ = [
     "MODEL_NAMES",
     "ConeModel",
@@ -1099,7 +1042,6 @@ __all__ = [
     "GeneralUnrollResult",
     "ModelEvaluation",
     "ModelSelection",
-    "SurfaceModelSelection",
     "build_general_model",
     "choose_surface_model",
     "evaluate_surface_models",
@@ -1109,5 +1051,4 @@ __all__ = [
     "render_surface_model",
     "unroll_cone",
     "unroll_general",
-    "unroll_surface_model",
 ]
