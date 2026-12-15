@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import numpy as np
 import pymupdf
@@ -14,6 +15,12 @@ from cassiopeia.cues import (
     score_quality,
 )
 from cassiopeia.geom import detect_page_boundary, rectify_flat
+from cassiopeia.geom.unroll import (
+    compute_truth_deviation,
+    extract_boundary_curves,
+    provisional_curved_signals,
+    unroll_cylinder,
+)
 from cassiopeia.logging_jsonl import write_jsonl
 from cassiopeia.pdf_io import (
     extract_page_raster,
@@ -45,6 +52,10 @@ def _new_record(page_index: int) -> dict:
         "deformation_class": None,
         "boundary_quad_residual": None,
         "boundary_rectangularity": None,
+        # T5 geometry / surface-model fields (keys present on every page).
+        "surface_model": None,
+        "isometric_deviation": None,
+        "model_residuals": {},
         # T4 shape-cue / quality fields (all pages carry the keys; raster pages fill them).
         "shape_cues_used": [],
         "cue_sufficiency": None,
@@ -60,7 +71,7 @@ def _new_record(page_index: int) -> dict:
     }
 
 
-def _apply_geometry(rgb, config):
+def _apply_flat_geometry(rgb, config):
     """T3 geometry stage: planar (homography) rectification with single resample.
 
     Returns ``(output_rgb, record_fields)``.  When no page boundary is found the
@@ -108,6 +119,84 @@ def _apply_geometry(rgb, config):
     return result.image, fields
 
 
+def _apply_cylinder_geometry(rgb, config, cues_before, curves, signals, truth_page):
+    """T5 cylinder unroll for a page judged non-planar.
+
+    Returns ``(output_rgb, record_fields)`` or ``None`` when the model fit
+    fails (caller then falls back to the planar/passthrough path).
+    """
+    base = {
+        "flags": [],
+        "deformation_class": "smoothly_curved",
+        "surface_model": "cylinder",
+        "isometric_deviation": None,
+        "model_residuals": {},
+        "boundary_quad_residual": None,
+        "boundary_rectangularity": None,
+    }
+    # Provisional rule: everything judged non-planar goes to the cylinder
+    # unroller (surface-model selection is deferred to T6 / T7).
+    if cues_before is not None and not bool(cues_before.cue_sufficiency):
+        base["flags"] = ["unfold_skipped"]
+        base["model_residuals"] = {"cylinder": None}
+        base["stages"] = {
+            "geometry": {
+                "method": "cylinder_unroll_skipped",
+                "reason": "cue_sufficiency false",
+                "dispatch": signals,
+                "boundary": curves.summary() if curves is not None else None,
+            }
+        }
+        return rgb, base
+
+    result = unroll_cylinder(rgb, config, cues=cues_before, curves=curves)
+    if result is None:
+        return None
+
+    geom = {"method": "cylinder_unroll", "dispatch": signals}
+    geom.update(result.model.diagnostics())
+    geom["boundary"] = result.curves.summary()
+    truth_dev = compute_truth_deviation(result, truth_page) if truth_page else None
+    if truth_dev is not None:
+        geom["truth_deviation"] = truth_dev
+        isometric_dev = float(truth_dev["normalized"])
+    else:
+        isometric_dev = float(result.model.fit_rms_normalized)
+    geom["isometric_deviation"] = isometric_dev
+
+    base["isometric_deviation"] = isometric_dev
+    base["model_residuals"] = {
+        "cylinder": float(result.model.fit_rms_normalized),
+        "cylinder_fit_rms_px": float(result.model.fit_rms_px),
+    }
+    base["stages"] = {"geometry": geom}
+    return result.image, base
+
+
+def _apply_geometry(record, input_rgb, config, cues_before, truth_page=None):
+    """Provisional geometry dispatch (T5 over T3).
+
+    Pages with curved boundary/text signals are unrolled with the cylinder
+    model; flat pages go through T3 planar homography rectification
+    (T6/T7 replace this provisional dispatch later).
+    """
+    rgb = np.asarray(input_rgb)
+    curves = extract_boundary_curves(rgb, config)
+    signals = provisional_curved_signals(cues_before, curves, config)
+    if signals["curved"]:
+        cylinder = _apply_cylinder_geometry(
+            rgb, config, cues_before, curves, signals, truth_page
+        )
+        if cylinder is not None:
+            return cylinder
+    output_rgb, fields = _apply_flat_geometry(rgb, config)
+    fields = dict(fields)
+    geom = dict(fields.get("stages", {}).get("geometry", {}))
+    geom["dispatch"] = signals
+    fields["stages"] = {"geometry": geom}
+    return output_rgb, fields
+
+
 def _mark_photometric_skipped(record: dict, reason: str) -> None:
     """Record that a page was not photometrically processed (passthrough/disabled)."""
     record["color_type"] = None
@@ -124,10 +213,30 @@ def _extract_cues(backend, rgb: np.ndarray, config):
         return CueResult(backend=getattr(backend, "name", "unknown")), str(exc)
 
 
-def _apply_cues(record, input_rgb, output_rgb, config) -> None:
+def _truth_pages(truth) -> dict:
+    """Normalise a truth sidecar (path or dict) into {page_index: page}."""
+    if truth is None:
+        return {}
+    if isinstance(truth, (str, Path)):
+        from cassiopeia.synth import read_truth
+
+        truth = read_truth(truth)
+    if not isinstance(truth, dict):
+        return {}
+    out = {}
+    for page in truth.get("pages", []) or []:
+        if isinstance(page, dict) and "page_index" in page:
+            out[int(page["page_index"])] = page
+    return out
+
+
+def _apply_cues(record, input_rgb, output_rgb, config, before_result=None) -> None:
     """Compute before/after shape cues and quality scores for a raster page."""
     backend = get_backend(cfg=config)
-    before, err_before = _extract_cues(backend, input_rgb, config)
+    if before_result is not None:
+        before, err_before = before_result
+    else:
+        before, err_before = _extract_cues(backend, input_rgb, config)
     after, err_after = _extract_cues(backend, output_rgb, config)
 
     quality_before = score_quality(before, config)
@@ -170,8 +279,9 @@ def process_page(
     page_size=None,
     jpeg_quality=None,
     demoire=False,
+    truth_pages=None,
+    force_model=None,
 ) -> dict:
-
     record = _new_record(page_index)
     page = in_doc[page_index]
     try:
@@ -201,18 +311,33 @@ def process_page(
     if effective_dpi < float(config["pdf"]["min_dpi"]) - 1e-3:
         record["flags"].append("low_resolution")
 
-    # T3 geometry stage: planar homography rectification (unconditional on
-    # raster pages until the T7 classifier dispatches deformation classes).
-    output_rgb, geometry_fields = _apply_geometry(raster.rgb, config)
-    record["flags"].extend(geometry_fields.pop("flags"))
-    record["deformation_class"] = geometry_fields["deformation_class"]
-    record["boundary_quad_residual"] = geometry_fields["boundary_quad_residual"]
-    record["boundary_rectangularity"] = geometry_fields["boundary_rectangularity"]
+    # Probe cues on the input once; reused for provisional geometry dispatch
+    # and for the before-cues stage (after cues are computed on the output).
+    backend = get_backend(cfg=config)
+    before_result = _extract_cues(backend, raster.rgb, config)
+    truth_page = None
+    if truth_pages:
+        truth_page = truth_pages.get(int(page_index))
+
+    # T3/T5 geometry stage: planar homography for flat pages, cylindrical
+    # isometric unrolling for pages judged non-planar.
+    output_rgb, geometry_fields = _apply_geometry(
+        record, raster.rgb, config, before_result[0], truth_page=truth_page
+    )
+    record["flags"].extend(geometry_fields.get("flags", []))
+    record["deformation_class"] = geometry_fields.get("deformation_class")
+    record["surface_model"] = geometry_fields.get("surface_model")
+    record["isometric_deviation"] = geometry_fields.get("isometric_deviation")
+    record["model_residuals"] = geometry_fields.get("model_residuals", {})
+    record["boundary_quad_residual"] = geometry_fields.get("boundary_quad_residual")
+    record["boundary_rectangularity"] = geometry_fields.get(
+        "boundary_rectangularity"
+    )
     record["stages"]["geometry"] = geometry_fields["stages"]["geometry"]
 
     width_pt, height_pt = _output_page_size(page, page_size)
     record["output_page_size_pt"] = [width_pt, height_pt]
-    _apply_cues(record, raster.rgb, output_rgb, config)
+    _apply_cues(record, raster.rgb, output_rgb, config, before_result=before_result)
 
     # T9 photometric stage runs right before the PDF page is written and
     # never changes pixel dimensions or page geometry.
@@ -242,7 +367,10 @@ def rectify_pdf(
     page_size=None,
     jpeg_quality=None,
     demoire=False,
+    truth=None,
+    force_model=None,
 ) -> list[dict]:
+    truth_pages = _truth_pages(truth)
     in_doc = pymupdf.open(str(input_path))
     out_doc = pymupdf.open()
     records = []
@@ -257,6 +385,8 @@ def rectify_pdf(
                 page_size,
                 jpeg_quality=jpeg_quality,
                 demoire=demoire,
+                truth_pages=truth_pages,
+                force_model=force_model,
             )
             record["processing_time_ms"] = (time.perf_counter() - started) * 1000.0
             if record.get("output_page_size_pt") is None:

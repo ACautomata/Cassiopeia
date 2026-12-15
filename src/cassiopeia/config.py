@@ -27,11 +27,6 @@ DEFAULT_CONFIG = {
         "edge_offset_px": 0.5,
         "max_quad_residual": 0.03,
     },
-    "geometry": {
-        "interpolation": "linear",
-        "min_rectangularity": 0.9,
-        "rectangularity_residual_scale": 0.05,
-    },
     "photometric": {
         "enabled": True,
         "color_saturation_mean_threshold": 20.0,
@@ -96,6 +91,31 @@ DEFAULT_CONFIG = {
         "weight_boundary": 0.25,
         "residual_scale": 0.01,
         "horizontal_scale_deg": 10.0,
+    },
+    # Cylindrical isometric unrolling (T5). Appended at the end to minimise
+    # merge conflicts with parallel geometry tickets.
+    "geometry": {
+        "interpolation": "linear",
+        "min_rectangularity": 0.9,
+        "rectangularity_residual_scale": 0.05,
+        "isometric_tolerance": 0.002,
+        "curved_curvature_threshold": 0.03,
+        "boundary_curvature_threshold": 0.005,
+        "boundary_smoothing_window": 41,
+        "boundary_smoothing_polyorder": 4,
+        "boundary_background_diff": 40.0,
+        "boundary_min_area_fraction": 0.1,
+        "boundary_min_column_fill_fraction": 0.3,
+        "boundary_endpoint_weight": 5.0,
+        "depth_solve_min_factor": 0.1,
+        "depth_solve_max_factor": 50.0,
+        "focal_bounds_factor": [0.05, 50.0],
+        "radius_bounds_factor": [0.1, 100.0],
+        "unroll_interpolation": "linear",
+        "edge_inset_px": 0.5,
+        "dark_canvas_max_mean": 100.0,
+        "dark_canvas_border_uniformity_min": 0.5,
+        "dark_canvas_background_tolerance": 25.0,
     },
 }
 
