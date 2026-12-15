@@ -80,7 +80,9 @@ weight_horizontalness = 0.15
 weight_vertical_stroke = 0.2
 weight_boundary = 0.25
 residual_scale = 0.03
+residual_noise_floor = 0.001
 horizontal_scale_deg = 10.0
+slope_noise_floor_deg = 0.25
 
 [geometry]
 interpolation = "linear"
@@ -109,13 +111,14 @@ model_tolerance_cylinder = 0.0008
 model_tolerance_cone = 0.0015
 model_tolerance_general_developable = 0.001
 model_infeasible_residual = 1.0
+general_height_smooth_degree = 10
 
 [classifier]
 curvature_zero_tol = 0.02
 boundary_sag_zero_tol = 0.005
 boundary_residual_flat_max = 0.003
 vertical_stroke_straight_min = 0.85
-boundary_rectangularity_flat_min = 0.9
+boundary_rectangularity_flat_min = 0.85
 crease_sign_consistency_min = 0.6
 crease_curvature_abs_min = 0.02
 crease_curvature_abs_max = 0.2
@@ -138,10 +141,17 @@ ridge_line_max_slope = 0.25
 curvature_point_margin_px = 1.5
 curvature_min_side_points = 6
 curvature_min_lines = 3
-curvature_sign_change_min_magnitude = 0.01
+curvature_point_outlier_px = 2.5
+curvature_sign_change_min_magnitude = 0.005
 block_min_area_fraction = 0.05
 splitting_min_width_fraction = 0.12
 block_curvature_min = 0.012
 crease_line_tolerance_px = 4.0
 truth_deviation_tolerance = 0.002
 truth_pixel_mad_max = 15.0
+
+[acceptance]
+min_isometric_deviation_ratio = 0.95
+min_classification_accuracy = 0.95
+min_quality_improvement_ratio = 1.0
+sample_spot_check_pages = 20

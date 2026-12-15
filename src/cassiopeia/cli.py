@@ -7,6 +7,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+from cassiopeia import acceptance
 from cassiopeia.config import load_config
 from cassiopeia.cues import UnknownBackendError, get_backend
 from cassiopeia.pdf_io import parse_page_size
@@ -73,6 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
     synth.add_argument("--height", type=int, default=640)
     synth.add_argument("--content", default="text")
 
+    acceptance.add_subparser(subparsers)
+
     return parser
 
 
@@ -134,6 +137,8 @@ def main(argv=None) -> int:
         return _run_rectify(args, parser)
     if args.command == "synth":
         return _run_synth(args, parser)
+    if args.command == "acceptance":
+        return acceptance.run_command(args)
 
     parser.error(f"unknown command {args.command!r}")
     return 2

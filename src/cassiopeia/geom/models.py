@@ -87,6 +87,7 @@ _MODEL_DEFAULTS = {
     "cone_initial_scale": 0.9,
     # General-developable recovery.
     "general_boundary_samples": 600,
+    "general_height_smooth_degree": 10,
     "general_depth_min": 1.0,
     "general_depth_max": 1.0e9,
 }
@@ -647,7 +648,23 @@ def build_general_model(
     diagonal = math.hypot(width_f, height_f)
     n = max(64, min(int(cfg["general_boundary_samples"]), 4000))
     x_grid = np.linspace(float(curves.x_left), float(curves.x_right), n)
-    height_spline = CubicSpline(xs, height_arr, extrapolate=True)
+    # The boundary height profile h(x) is smooth; fitting a polynomial removes
+    # pixel-level staircase noise whose derivative would otherwise inflate the
+    # cross-section arc length and distort the recovered flat coordinate.
+    smooth_degree = int(cfg.get("general_height_smooth_degree", 0) or 0)
+    if 2 <= smooth_degree < len(xs) - 1:
+        xs_center = float(np.mean(xs))
+        xs_scale = float(np.std(xs))
+        if xs_scale <= 1e-9:
+            xs_scale = 1.0
+        coef = np.polyfit((xs - xs_center) / xs_scale, height_arr, smooth_degree)
+        height_spline = CubicSpline(
+            x_grid,
+            np.polyval(coef, (x_grid - xs_center) / xs_scale),
+            extrapolate=True,
+        )
+    else:
+        height_spline = CubicSpline(xs, height_arr, extrapolate=True)
     hd = height_spline(x_grid)
     if not np.all(np.isfinite(hd)) or np.any(hd <= 1e-6):
         return None, fallback

@@ -65,7 +65,8 @@ _CREASE_DEFAULTS = {
     "curvature_point_margin_px": 1.5,
     "curvature_min_side_points": 6,
     "curvature_min_lines": 3,
-    "curvature_sign_change_min_magnitude": 0.01,
+    "curvature_point_outlier_px": 2.5,
+    "curvature_sign_change_min_magnitude": 0.005,
     "block_min_area_fraction": 0.05,
     "splitting_min_width_fraction": 0.12,
     "block_curvature_min": 0.012,
@@ -355,15 +356,56 @@ def detect_ridge(image, cfg=None) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
+def _theil_sen_line(x, y):
+    """Robust straight-line fit: median pairwise slope, median intercept."""
+    n = len(x)
+    slopes = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            dx = float(x[j] - x[i])
+            if abs(dx) > 1e-9:
+                slopes.append(float(y[j] - y[i]) / dx)
+    if not slopes:
+        return 0.0, float(np.median(y))
+    slope = float(np.median(slopes))
+    return slope, float(np.median(y - slope * x))
+
+
+def _clean_side_points(sel, tol):
+    """Reject stray glyph points far from a per-line robust straight fit.
+
+    Glyph bottoms contain punctuation/descender outliers several pixels off the
+    text baseline; leaving them in lets the joint curvature fit flip sign on
+    the shorter side of a crease.
+    """
+    if len(sel) < 4:
+        return sel
+    x = sel[:, 0]
+    y = sel[:, 1]
+    slope, intercept = _theil_sen_line(x, y)
+    resid = y - (slope * x + intercept)
+    keep = np.abs(resid) <= tol
+    if int(keep.sum()) < max(3, len(sel) // 2):
+        return sel
+    return sel[keep]
+
+
 def _fit_side_alpha(lines, x_at_mid, slope, y_mid, side, cfg):
     """Robust joint fit of the shared side curvature coefficient ``alpha``.
 
-    Model per line ``l`` with normalised vertical offset ``k_l``:
-    ``y = a_l + b_l * t + k_l * alpha * t^2`` with ``t = x - x_at_mid``.
-    Returns ``(alpha, rms, n_points, n_lines, span)`` or ``None``.
+    Every horizontal text line ``l`` with normalised vertical offset ``k_l``
+    shares one perspective cross-section profile
+    ``h(t) = beta1 * t + alpha * t^2`` (``t = x - x_at_mid``):
+    ``y = a_l + k_l * (beta1 * t + alpha * t^2)``.  Sharing the shape terms
+    keeps the fit well conditioned on the shorter side of a crease, where
+    per-line linear terms would otherwise absorb real curvature.  Stray glyph
+    points are rejected with a per-line robust straight fit before the joint
+    IRLS solve.  Returns ``(alpha, rms, n_points, n_lines, span, mean_k)`` or
+    ``None``.
     """
     ccfg = crease_cfg(cfg)
     margin = float(ccfg["curvature_point_margin_px"])
+    outlier_tol = float(ccfg["curvature_point_outlier_px"])
     rows = []
     ys = []
     line_ids = []
@@ -385,11 +427,12 @@ def _fit_side_alpha(lines, x_at_mid, slope, y_mid, side, cfg):
             continue
         if float(sel[:, 0].max() - sel[:, 0].min()) < 1.0:
             continue
+        sel = _clean_side_points(sel, outlier_tol)
         span_by_line[li] = float(sel[:, 0].max() - sel[:, 0].min())
         ks.append(abs(k))
         for x, y in sel:
             t = float(x) - x_at_mid
-            rows.append((k * t * t, t))
+            rows.append((k * t, k * t * t))
             ys.append(float(y))
             line_ids.append(li)
     if len(rows) < int(ccfg["curvature_min_side_points"]):
@@ -399,12 +442,11 @@ def _fit_side_alpha(lines, x_at_mid, slope, y_mid, side, cfg):
         return None
     idx_map = {li: j for j, li in enumerate(uniq)}
     y_vec = np.asarray(ys, dtype=float)
-    A = np.zeros((len(rows), 2 * len(uniq) + 1), dtype=float)
-    for i, ((quad, lin), li) in enumerate(zip(rows, line_ids)):
-        j = idx_map[li]
-        A[i, 0] = quad
-        A[i, 1 + 2 * j] = lin
-        A[i, 2 + 2 * j] = 1.0
+    A = np.zeros((len(rows), 2 + len(uniq)), dtype=float)
+    for i, ((linear, quad), li) in enumerate(zip(rows, line_ids)):
+        A[i, 0] = linear
+        A[i, 1] = quad
+        A[i, 2 + idx_map[li]] = 1.0
     weights = np.ones(len(y_vec), dtype=float)
     coef = np.zeros(A.shape[1], dtype=float)
     for _ in range(5):
@@ -420,7 +462,7 @@ def _fit_side_alpha(lines, x_at_mid, slope, y_mid, side, cfg):
         weights = 1.0 / np.sqrt(1.0 + (resid / (2.0 * scale)) ** 2)
     resid = y_vec - A @ coef
     rms = float(np.sqrt(np.mean(resid ** 2)))
-    alpha = float(coef[0])
+    alpha = float(coef[1])
     span = float(np.mean([span_by_line[li] for li in uniq]))
     mean_k = float(np.mean(ks))
     return alpha, rms, int(len(y_vec)), int(len(uniq)), span, mean_k

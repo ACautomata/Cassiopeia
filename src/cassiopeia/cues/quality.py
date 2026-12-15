@@ -10,7 +10,9 @@ _QUALITY_DEFAULTS = {
     "weight_vertical_stroke": 0.2,
     "weight_boundary": 0.25,
     "residual_scale": 0.03,
+    "residual_noise_floor": 0.001,
     "horizontal_scale_deg": 10.0,
+    "slope_noise_floor_deg": 0.25,
 }
 
 
@@ -33,13 +35,22 @@ def score_quality(result, cfg=None) -> float:
     components: list[tuple[float, float]] = []
 
     if result.text_line_count > 0 and result.text_line_residual is not None:
-        residual = max(0.0, float(result.text_line_residual))
+        # Small noise floors keep sub-noise residuals/slopes from dominating
+        # score changes between nearly identical flat rectifications.
+        residual = max(
+            0.0, float(result.text_line_residual) - float(qcfg["residual_noise_floor"])
+        )
         scale = max(float(qcfg["residual_scale"]), 1e-6)
         q_straight = math.exp(-residual / scale)
         components.append((float(qcfg["weight_text_straightness"]), q_straight))
         if result.horizontal_slope_mean_deg is not None:
             h_scale = max(float(qcfg["horizontal_scale_deg"]), 1e-6)
-            q_horiz = math.exp(-abs(float(result.horizontal_slope_mean_deg)) / h_scale)
+            slope = max(
+                0.0,
+                abs(float(result.horizontal_slope_mean_deg))
+                - float(qcfg["slope_noise_floor_deg"]),
+            )
+            q_horiz = math.exp(-slope / h_scale)
             components.append((float(qcfg["weight_horizontalness"]), q_horiz))
 
     if result.vertical_stroke_count > 0:

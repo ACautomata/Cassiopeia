@@ -28,7 +28,7 @@ _CLASSIFIER_DEFAULTS = {
     "boundary_sag_zero_tol": 0.005,
     "boundary_residual_flat_max": 0.003,
     "vertical_stroke_straight_min": 0.85,
-    "boundary_rectangularity_flat_min": 0.9,
+    "boundary_rectangularity_flat_min": 0.85,
     "crease_sign_consistency_min": 0.6,
     "crease_curvature_abs_min": 0.02,
     "crease_curvature_abs_max": 0.2,
