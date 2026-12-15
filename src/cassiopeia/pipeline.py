@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import time
 from pathlib import Path
 
@@ -16,13 +17,17 @@ from cassiopeia.cues import (
     get_backend,
     score_quality,
 )
-from cassiopeia.geom import detect_page_boundary, rectify_flat
+from cassiopeia.geom import (
+    detect_page_boundary,
+    measure_page_rectangularity,
+    rectify_flat,
+)
 from cassiopeia.geom.crease import (
     build_crease_model,
     crease_cfg,
     crease_split_u,
     detect_crease_evidence,
-    rectify_crease_blocks,
+    render_block,
 )
 from cassiopeia.geom.models import (
     GeneralUnrollResult,
@@ -36,6 +41,7 @@ from cassiopeia.geom.unroll import (
     extract_boundary_curves,
 )
 from cassiopeia.logging_jsonl import write_jsonl
+from cassiopeia.synth import read_truth
 from cassiopeia.pdf_io import (
     extract_page_raster,
     passthrough_page,
@@ -101,6 +107,7 @@ def _apply_flat_geometry(rgb, config):
             "deformation_class": None,
             "boundary_quad_residual": None,
             "boundary_rectangularity": None,
+            "passthrough": True,
             "stages": {
                 "geometry": {
                     "boundary_found": False,
@@ -141,6 +148,14 @@ _SURFACE_METHODS = {
     "cone": "cone_unroll",
     "general_developable": "general_developable_unroll",
 }
+
+
+def _truth_and_isometric_dev(result, truth_page, fallback_residual):
+    """Return (truth_deviation_or_None, isometric_deviation)."""
+    truth_dev = compute_truth_deviation(result, truth_page) if truth_page else None
+    if truth_dev is not None:
+        return truth_dev, float(truth_dev["normalized"])
+    return None, float(fallback_residual)
 
 
 def _apply_curved_geometry(
@@ -223,12 +238,11 @@ def _apply_curved_geometry(
     geom.update(result.model.diagnostics())
     if curves is not None:
         geom["boundary"] = curves.summary()
-    truth_dev = compute_truth_deviation(result, truth_page) if truth_page else None
+    truth_dev, isometric_dev = _truth_and_isometric_dev(
+        result, truth_page, float(residuals[selection.model_name])
+    )
     if truth_dev is not None:
         geom["truth_deviation"] = truth_dev
-        isometric_dev = float(truth_dev["normalized"])
-    else:
-        isometric_dev = float(residuals[selection.model_name])
     geom["isometric_deviation"] = isometric_dev
 
     base["isometric_deviation"] = isometric_dev
@@ -309,6 +323,200 @@ def _block_classifier_config(config):
     return block_cfg
 
 
+def _rectified_boundary_quad_residual(curves, mapping, width_out, height_out):
+    """RMS distance of the unrolled top/bottom boundary curves from the frame."""
+    if curves is None or mapping is None:
+        return None
+    try:
+        xs = np.asarray(curves.xs, dtype=float)
+        top_u, top_v = mapping.image_to_flat(xs, np.asarray(curves.y_top, dtype=float))
+        bot_u, bot_v = mapping.image_to_flat(xs, np.asarray(curves.y_bottom, dtype=float))
+        u = np.concatenate([np.asarray(top_u, dtype=float), np.asarray(bot_u, dtype=float)])
+        v = np.concatenate([np.asarray(top_v, dtype=float), np.asarray(bot_v, dtype=float)])
+        dist = np.minimum(
+            np.minimum(np.abs(u), np.abs(u - float(width_out))),
+            np.minimum(np.abs(v), np.abs(v - float(height_out))),
+        )
+        diagonal = math.hypot(float(width_out), float(height_out))
+        value = float(np.sqrt(np.mean(dist ** 2)) / max(diagonal, 1e-9))
+        return value if math.isfinite(value) else None
+    except Exception:
+        return None
+
+
+def _apply_projective(matrix, x, y):
+    """Apply a 3x3 homography in continuous pixel coordinates."""
+    x_arr = np.asarray(x, dtype=float) - 0.5
+    y_arr = np.asarray(y, dtype=float) - 0.5
+    denom = matrix[2, 0] * x_arr + matrix[2, 1] * y_arr + matrix[2, 2]
+    u = (matrix[0, 0] * x_arr + matrix[0, 1] * y_arr + matrix[0, 2]) / denom
+    v = (matrix[1, 0] * x_arr + matrix[1, 1] * y_arr + matrix[1, 2]) / denom
+    return u + 0.5, v + 0.5
+
+
+class _FlatBlockMapping:
+    """Block-local flat frame <-> input image mapping for a flat block quad."""
+
+    def __init__(self, homography, width_out, height_out):
+        self.homography = np.asarray(homography, dtype=float)
+        self.inverse = np.linalg.inv(self.homography)
+        self.width_out = int(width_out)
+        self.height_out = int(height_out)
+
+    def flat_to_image(self, u, v):
+        return _apply_projective(self.inverse, u, v)
+
+    def image_to_flat(self, x, y):
+        return _apply_projective(self.homography, x, y)
+
+
+class _FullModelBlockMapping:
+    """Block-local flat frame mapping backed by the full-page crease model."""
+
+    def __init__(self, model, col_start, width_out, height_out):
+        self.model = model
+        self.col_start = float(col_start)
+        self.width_out = int(width_out)
+        self.height_out = int(height_out)
+
+    def flat_to_image(self, u, v):
+        return self.model.flat_to_image(np.asarray(u, dtype=float) + self.col_start, v)
+
+    def image_to_flat(self, x, y):
+        u, v = self.model.image_to_flat(x, y)
+        return np.asarray(u, dtype=float) - self.col_start, v
+
+
+class _StitchedBlockMapping:
+    """Composite mapping: left block + right block stitched side by side."""
+
+    def __init__(self, left, right, split_u, split_image_x, width_out, height_out):
+        self.left = left
+        self.right = right
+        self.split_u = float(split_u)
+        self.split_image_x = float(split_image_x)
+        self.width_out = int(width_out)
+        self.height_out = int(height_out)
+
+    def flat_to_image(self, u, v):
+        u_arr = np.asarray(u, dtype=float)
+        v_arr = np.asarray(v, dtype=float)
+        xl, yl = self.left.flat_to_image(u_arr, v_arr)
+        xr, yr = self.right.flat_to_image(u_arr - self.split_u, v_arr)
+        m = u_arr < self.split_u
+        return np.where(m, xl, xr), np.where(m, yl, yr)
+
+    def image_to_flat(self, x, y):
+        x_arr = np.asarray(x, dtype=float)
+        y_arr = np.asarray(y, dtype=float)
+        ul, vl = self.left.image_to_flat(x_arr, y_arr)
+        ur, vr = self.right.image_to_flat(x_arr, y_arr)
+        m = x_arr <= self.split_image_x
+        return np.where(m, ul, self.split_u + np.asarray(ur, dtype=float)), np.where(
+            m, vl, vr
+        )
+
+
+def _rectify_block_by_class(
+    side,
+    block_rgb,
+    block_cues,
+    block_curves,
+    block_features,
+    block_cls,
+    config,
+    width_block,
+    height_out,
+    col_start,
+    col_end,
+    x_range,
+    crease_x,
+    rgb,
+    full_model,
+    model_residual,
+):
+    """Rectify one crease block with its own class-selected branch."""
+    cls_name = block_cls.deformation_class
+    boundary_found = bool(block_features.get("boundary_found"))
+    if cls_name == "flat":
+        boundary = detect_page_boundary(block_rgb, config)
+        if boundary.found:
+            flat_result = rectify_flat(
+                block_rgb,
+                boundary,
+                config,
+                out_size=(int(width_block), int(height_out)),
+            )
+            return {
+                "image": flat_result.image,
+                "mapping": _FlatBlockMapping(
+                    flat_result.homography, width_block, height_out
+                ),
+                "surface_model": None,
+                "rectification": "homography",
+                "selection_reason": "flat_block_homography",
+                "model_residuals": {},
+                "remap_calls": 1,
+                "boundary_quad_residual": (
+                    float(boundary.residual) if boundary.residual is not None else None
+                ),
+                "boundary_rectangularity": float(flat_result.rectangularity),
+            }
+    elif cls_name in ("smoothly_curved", "creased") or (
+        cls_name == "unclassified" and boundary_found
+    ):
+        evaluation = evaluate_surface_models(
+            block_rgb,
+            config=config,
+            cues=block_cues,
+            curves=block_curves,
+            width_out=int(width_block),
+            height_out=int(height_out),
+            center_x=crease_x,
+        )
+        selection = choose_surface_model(evaluation, config)
+        rendered = None
+        if selection.model_name is not None:
+            rendered = render_surface_model(
+                block_rgb,
+                config,
+                evaluation.curves,
+                evaluation,
+                selection.model_name,
+            )
+        if rendered is not None:
+            return {
+                "image": rendered.image,
+                "mapping": rendered.mapping,
+                "surface_model": selection.model_name,
+                "rectification": _SURFACE_METHODS.get(
+                    selection.model_name, "surface_model_unroll"
+                ),
+                "selection_reason": selection.reason,
+                "model_residuals": {
+                    k: float(v) for k, v in selection.residuals.items()
+                },
+                "remap_calls": int(getattr(rendered, "remap_calls", 1)),
+                "boundary_quad_residual": None,
+                "boundary_rectangularity": None,
+            }
+    # Fallback: render the block columns from the full-page general crease model.
+    image = render_block(rgb, full_model, col_start, col_end, x_range, config)
+    return {
+        "image": image,
+        "mapping": _FullModelBlockMapping(
+            full_model, col_start, width_block, height_out
+        ),
+        "surface_model": "general_developable",
+        "rectification": "crease_model_fallback",
+        "selection_reason": f"{cls_name}_block_fallback",
+        "model_residuals": {"general_developable": float(model_residual)},
+        "remap_calls": 1,
+        "boundary_quad_residual": None,
+        "boundary_rectangularity": None,
+    }
+
+
 def _apply_crease_geometry(
     rgb,
     config,
@@ -345,48 +553,8 @@ def _apply_crease_geometry(
     if left_frac < min_area or right_frac < min_area:
         return None
 
-    # Split along the crease line into two block rasters and re-run cues +
-    # classification on each block independently.
-    if backend is None:
-        backend = get_backend(cfg=config)
-    left_rgb, right_rgb, xi = _split_block_images(rgb, crease_x)
-    block_cfg = _block_classifier_config(config)
-    block_defs = [
-        ("left", left_rgb, [x0_page, y0_page, crease_x, y1_page]),
-        ("right", right_rgb, [crease_x, y0_page, x1_page, y1_page]),
-    ]
-    blocks_log = []
-    for side, block_rgb, bbox in block_defs:
-        block_cues, _ = _extract_cues(backend, block_rgb, config)
-        block_curves = extract_boundary_curves(block_rgb, config)
-        block_features = build_features(
-            block_cues, block_curves, block_cfg, crease_evidence=None
-        )
-        block_cls = classify(block_features, block_cfg)
-        if block_cls.deformation_class == "smoothly_curved":
-            block_surface = "general_developable"
-        elif block_cls.deformation_class == "creased":
-            # A single crease side cannot itself be creased; treat as curved.
-            block_surface = "general_developable"
-        else:
-            block_surface = None
-        blocks_log.append(
-            {
-                "side": side,
-                "bbox": [float(v) for v in bbox],
-                "deformation_class": block_cls.deformation_class,
-                "surface_model": block_surface,
-                "confidence": float(block_cls.confidence),
-                "curvature": float(
-                    block_features.get("text_line_curvature_mean", 0.0)
-                ),
-                "boundary_height_sag": block_features.get("boundary_height_sag"),
-                "classify": block_cls.as_log(),
-            }
-        )
-
-    # Recover the vertical-ruling cross-section, split the flat arc length at
-    # the crease column and rectify/stitch the two blocks.
+    # Recover the vertical-ruling cross-section and split the flat arc length
+    # at the crease column to size the two output blocks.
     model, model_residual = build_crease_model(
         curves,
         int(width_img),
@@ -401,16 +569,124 @@ def _apply_crease_geometry(
     u_split = crease_split_u(model, crease_x)
     if u_split is None:
         return None
-    stitched = rectify_crease_blocks(rgb, model, crease_x, u_split, config)
-    if stitched is None:
+    width_out = int(model.width_out)
+    height_out = int(model.height_out)
+    u_split_val = float(np.clip(u_split, 0.0, float(width_out)))
+    w_left = int(round(u_split_val))
+    w_right = width_out - w_left
+    min_width = float(ccfg["splitting_min_width_fraction"]) * width_out
+    if w_left < min_width or w_right < min_width:
         return None
-    output_rgb, split_info = stitched
-    for block_log, key in zip(blocks_log, ("left", "right")):
-        block_log["output_columns"] = (
-            [0, split_info["w_left"]]
-            if key == "left"
-            else [split_info["w_left"], int(model.width_out)]
+
+    # Split along the crease line into two block rasters and re-run cues +
+    # classification on each block independently.
+    if backend is None:
+        backend = get_backend(cfg=config)
+    left_rgb, right_rgb, xi = _split_block_images(rgb, crease_x)
+    block_cfg = _block_classifier_config(config)
+    block_defs = [
+        {
+            "side": "left",
+            "rgb": left_rgb,
+            "bbox": [x0_page, y0_page, crease_x, y1_page],
+            "width": w_left,
+            "col_start": 0,
+            "col_end": w_left,
+            "x_range": (float(model.x_left), float(crease_x)),
+        },
+        {
+            "side": "right",
+            "rgb": right_rgb,
+            "bbox": [crease_x, y0_page, x1_page, y1_page],
+            "width": w_right,
+            "col_start": w_left,
+            "col_end": width_out,
+            "x_range": (float(crease_x), float(model.x_right)),
+        },
+    ]
+    blocks_log = []
+    block_images = []
+    block_mappings = []
+    remap_total = 0
+    left_curves = None
+    for spec in block_defs:
+        block_rgb = spec["rgb"]
+        block_cues, _ = _extract_cues(backend, block_rgb, config)
+        block_curves = extract_boundary_curves(block_rgb, config)
+        if spec["side"] == "left":
+            left_curves = block_curves
+        block_features = build_features(
+            block_cues, block_curves, block_cfg, crease_evidence=None
         )
+        block_cls = classify(block_features, block_cfg)
+        rectified = _rectify_block_by_class(
+            spec["side"],
+            block_rgb,
+            block_cues,
+            block_curves,
+            block_features,
+            block_cls,
+            config,
+            spec["width"],
+            height_out,
+            spec["col_start"],
+            spec["col_end"],
+            spec["x_range"],
+            crease_x,
+            rgb,
+            model,
+            model_residual,
+        )
+        block_images.append(rectified["image"])
+        block_mappings.append(rectified["mapping"])
+        remap_total += int(rectified["remap_calls"])
+        blocks_log.append(
+            {
+                "side": spec["side"],
+                "bbox": [float(v) for v in spec["bbox"]],
+                "deformation_class": block_cls.deformation_class,
+                "surface_model": rectified["surface_model"],
+                "confidence": float(block_cls.confidence),
+                "curvature": float(
+                    block_features.get("text_line_curvature_mean", 0.0)
+                ),
+                "boundary_height_sag": block_features.get("boundary_height_sag"),
+                "rectification": rectified["rectification"],
+                "selection_reason": rectified["selection_reason"],
+                "model_residuals": rectified["model_residuals"],
+                "output_columns": [int(spec["col_start"]), int(spec["col_end"])],
+                "classify": block_cls.as_log(),
+            }
+        )
+
+    output_rgb = np.empty((height_out, width_out, 3), dtype=np.uint8)
+    output_rgb[:, :w_left] = block_images[0]
+    output_rgb[:, w_left:] = block_images[1]
+
+    if left_curves is not None:
+        split_image_x = float(left_curves.x_right) - 0.5
+    else:
+        split_image_x = float(crease_x)
+    mapping = _StitchedBlockMapping(
+        block_mappings[0],
+        block_mappings[1],
+        float(w_left),
+        split_image_x,
+        width_out,
+        height_out,
+    )
+    split_info = {
+        "u_split": float(u_split_val),
+        "w_left": int(w_left),
+        "w_right": int(w_right),
+        "left_x_range": [float(model.x_left), float(crease_x)],
+        "right_x_range": [float(crease_x), float(model.x_right)],
+        "remap_calls": int(remap_total),
+        "block_rectification": {
+            "left": blocks_log[0]["rectification"],
+            "right": blocks_log[1]["rectification"],
+        },
+    }
 
     ridge_y_mid = float(ridge.get("y_mid", 0.5 * (y0_page + y1_page)))
     slope = float(ridge.get("slope_dx_dy", 0.0))
@@ -436,29 +712,40 @@ def _apply_crease_geometry(
 
     result = GeneralUnrollResult(
         image=output_rgb,
-        mapping=model,
+        mapping=mapping,
         model=model,
         curves=curves,
-        remap_calls=int(split_info.get("remap_calls", 2)),
+        remap_calls=int(remap_total),
     )
-    truth_dev = compute_truth_deviation(result, truth_page) if truth_page else None
-    if truth_dev is not None:
-        isometric_dev = float(truth_dev["normalized"])
-    else:
-        isometric_dev = float(model_residual)
+    truth_dev, isometric_dev = _truth_and_isometric_dev(
+        result, truth_page, float(model_residual)
+    )
     residuals = {"general_developable": float(model_residual)}
+    boundary_rect = None
+    if curves.background_rgb is not None:
+        try:
+            boundary_rect = float(
+                measure_page_rectangularity(output_rgb, curves.background_rgb, config)
+            )
+        except Exception:
+            boundary_rect = None
+    boundary_quad_res = _rectified_boundary_quad_residual(
+        curves, mapping, width_out, height_out
+    )
     geom = {
         "method": "crease_split_unroll",
         "dispatch": classification.as_log(),
-        "surface_model": "general_developable",
+        "surface_model": None,
         "crease_detection": crease_evidence,
         "crease_line": crease_line,
         "split": split_info,
         "blocks": blocks_log,
         "model_residuals": residuals,
         "isometric_deviation": isometric_dev,
-        "remap_calls": int(split_info.get("remap_calls", 2)),
+        "remap_calls": int(remap_total),
         "boundary": curves.summary(),
+        "boundary_quad_residual": boundary_quad_res,
+        "boundary_rectangularity": boundary_rect,
     }
     geom.update(model.diagnostics())
     if truth_dev is not None:
@@ -466,11 +753,11 @@ def _apply_crease_geometry(
     fields = {
         "flags": [],
         "deformation_class": "creased",
-        "surface_model": "general_developable",
+        "surface_model": None,
         "isometric_deviation": isometric_dev,
         "model_residuals": residuals,
-        "boundary_quad_residual": None,
-        "boundary_rectangularity": None,
+        "boundary_quad_residual": boundary_quad_res,
+        "boundary_rectangularity": boundary_rect,
         "crease_line": crease_line,
         "stages": {"geometry": geom},
     }
@@ -628,8 +915,6 @@ def _truth_pages(truth) -> dict:
     if truth is None:
         return {}
     if isinstance(truth, (str, Path)):
-        from cassiopeia.synth import read_truth
-
         truth = read_truth(truth)
     if not isinstance(truth, dict):
         return {}
@@ -765,6 +1050,18 @@ def process_page(
         backend=backend,
     )
     record["flags"].extend(geometry_fields.get("flags", []))
+    geometry_passthrough = bool(geometry_fields.get("passthrough")) or (
+        "unfold_skipped" in record["flags"]
+    )
+    if geometry_passthrough:
+        if "unfold_skipped" in record["flags"]:
+            photometric_skip_reason = "unfold_skipped"
+        elif "boundary_not_found" in record["flags"]:
+            photometric_skip_reason = "boundary_not_found"
+        else:
+            photometric_skip_reason = "passthrough"
+    else:
+        photometric_skip_reason = None
     record["deformation_class"] = geometry_fields.get("deformation_class")
     record["surface_model"] = geometry_fields.get("surface_model")
     record["isometric_deviation"] = geometry_fields.get("isometric_deviation")
@@ -790,7 +1087,15 @@ def process_page(
     # T9 photometric stage runs right before the PDF page is written and
     # never changes pixel dimensions or page geometry.
     photometric_cfg = config.get("photometric", {})
-    if photometric_cfg.get("enabled", True):
+    if not photometric_cfg.get("enabled", True):
+        write_image_page(out_doc, output_rgb, width_pt, height_pt)
+        _mark_photometric_skipped(record, "disabled")
+    elif photometric_skip_reason is not None:
+        # Pass-through / unfold-skipped pages are emitted verbatim without
+        # photometric processing (spec: vector and passthrough pages skipped).
+        write_image_page(out_doc, output_rgb, width_pt, height_pt)
+        _mark_photometric_skipped(record, photometric_skip_reason)
+    else:
         photo_result = process_photometric(
             output_rgb,
             photometric_cfg,
@@ -801,9 +1106,6 @@ def process_page(
         record["color_type"] = photo_result.color_type
         record["photometric_flags"] = photo_result.flags
         record["stages"]["photometric"] = photo_result.stats
-    else:
-        write_image_page(out_doc, output_rgb, width_pt, height_pt)
-        _mark_photometric_skipped(record, "disabled")
     return record
 
 

@@ -49,7 +49,9 @@ import math
 import cv2
 import numpy as np
 
-from cassiopeia.geom.models import GeneralModel, build_general_model
+from cassiopeia.geom.models import GeneralModel, build_general_model, model_cfg
+from cassiopeia.geom.unroll import interpolation_flag
+from cassiopeia.geom.utils import as_rgb, dark_canvas_config
 
 _CREASE_DEFAULTS = {
     "ridge_smooth_sigma": 1.0,
@@ -72,7 +74,6 @@ _CREASE_DEFAULTS = {
     "block_curvature_min": 0.012,
     "crease_line_tolerance_px": 4.0,
     "truth_deviation_tolerance": 0.002,
-    "truth_pixel_mad_max": 15.0,
 }
 
 
@@ -84,19 +85,6 @@ def crease_cfg(cfg=None) -> dict:
         if isinstance(section, dict):
             merged.update(section)
     return merged
-
-
-def _as_rgb(image) -> np.ndarray:
-    arr = np.asarray(image)
-    if arr.ndim == 2:
-        arr = np.repeat(arr[:, :, None], 3, axis=2)
-    elif arr.ndim == 3 and arr.shape[2] == 1:
-        arr = np.repeat(arr, 3, axis=2)
-    elif arr.ndim == 3 and arr.shape[2] > 3:
-        arr = arr[:, :, :3]
-    if arr.dtype != np.uint8:
-        arr = np.clip(arr, 0, 255).astype(np.uint8)
-    return np.ascontiguousarray(arr)
 
 
 # ---------------------------------------------------------------------------
@@ -111,10 +99,15 @@ def _page_mask(rgb: np.ndarray, cfg: dict) -> tuple[np.ndarray, bool]:
         [rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]], axis=0
     ).astype(np.float32)
     bg = np.median(border, axis=0)
+    dark_cfg = dark_canvas_config(cfg)
+    bg_tol = float(dark_cfg["dark_canvas_background_tolerance"])
     near_bg = (
-        np.abs(border - bg[None, :]).max(axis=1) < 25.0
+        np.abs(border - bg[None, :]).max(axis=1) < bg_tol
     ).mean()
-    dark_canvas = float(bg.mean()) < 100.0 and float(near_bg) > 0.5
+    dark_canvas = (
+        float(bg.mean()) < float(dark_cfg["dark_canvas_max_mean"])
+        and float(near_bg) > float(dark_cfg["dark_canvas_border_uniformity_min"])
+    )
     if not dark_canvas:
         return np.ones((height, width), dtype=bool), False
     cue_cfg = (cfg.get("cues") if isinstance(cfg, dict) else None) or {}
@@ -215,7 +208,7 @@ def detect_ridge(image, cfg=None) -> dict | None:
     ``None`` when no candidate line exists.
     """
     ccfg = crease_cfg(cfg)
-    rgb = _as_rgb(image)
+    rgb = as_rgb(image)
     height, width = rgb.shape[:2]
     if height < 16 or width < 16:
         return None
@@ -565,7 +558,7 @@ def curvature_sign_change(
 def detect_crease_evidence(image, cues, cfg=None) -> dict:
     """Run both crease evidences on one page and return a JSON-safe dict."""
     ccfg = crease_cfg(cfg)
-    rgb = _as_rgb(image)
+    rgb = as_rgb(image)
     mask, _ = _page_mask(rgb, cfg)
     ys, _ = np.nonzero(mask)
     if len(ys):
@@ -666,7 +659,7 @@ def crease_split_u(model: GeneralModel, crease_x: float) -> float | None:
     return u
 
 
-def _render_block(
+def render_block(
     rgb,
     model: GeneralModel,
     col_start: int,
@@ -675,11 +668,9 @@ def _render_block(
     config,
 ) -> np.ndarray:
     """Rectify output columns ``[col_start, col_end)`` of one block (one remap)."""
-    from cassiopeia.geom.models import _interpolation_flag, _model_cfg
-
     height_out = int(model.height_out)
     width_block = int(col_end - col_start)
-    inset = float(_model_cfg(config).get("edge_inset_px", 0.5))
+    inset = float(model_cfg(config).get("edge_inset_px", 0.5))
     cols = np.arange(col_start, col_end, dtype=float) + 0.5
     rows = np.arange(height_out, dtype=float) + 0.5
     U = np.broadcast_to(cols[None, :], (height_out, width_block))
@@ -695,7 +686,7 @@ def _render_block(
         np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
         map_x,
         map_y,
-        interpolation=_interpolation_flag(config),
+        interpolation=interpolation_flag(config),
         borderMode=cv2.BORDER_REPLICATE,
     )
 
@@ -715,7 +706,7 @@ def rectify_crease_blocks(
     split at the crease's arc-length coordinate ``u_split``.
     """
     ccfg = crease_cfg(config)
-    rgb = _as_rgb(image)
+    rgb = as_rgb(image)
     width_out = int(model.width_out)
     height_out = int(model.height_out)
     min_width = float(ccfg["splitting_min_width_fraction"]) * width_out
@@ -724,7 +715,7 @@ def rectify_crease_blocks(
     w_right = width_out - w_left
     if w_left < min_width or w_right < min_width:
         return None
-    left = _render_block(
+    left = render_block(
         rgb,
         model,
         0,
@@ -732,7 +723,7 @@ def rectify_crease_blocks(
         (float(model.x_left), float(crease_x)),
         config,
     )
-    right = _render_block(
+    right = render_block(
         rgb,
         model,
         w_left,

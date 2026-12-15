@@ -144,15 +144,20 @@ def _image_xrefs(out_pdf, index=0):
 def test_every_page_log_has_color_type_and_passthrough_pages_skip_photometry(
     tmp_path, run_cli
 ):
-    mono = np.full((200, 240, 3), 250, dtype=np.uint8)
-    mono[40:60, 30:200] = 20
+    from cassiopeia.synth.generator import generate_pages
+
+    # A rectifiable flat page (boundary + sufficient text cues) that is
+    # photometrically processed, unlike the vector/corrupt passthrough pages.
+    mono = generate_pages(
+        "similarity", 1, seed=9, width=W, height=H, content="text"
+    )[0].image_rgb
 
     def build(doc):
         add_vector_page(doc, text="vector T9 marker")
         add_raster_page(
             doc, pattern_image(200, 200, seed=9), corrupt=True, text="corrupt T9 marker"
         )
-        add_raster_page(doc, mono, page_size_pt=(240 * 72.0 / 150, 200 * 72.0 / 150))
+        add_raster_page(doc, mono, page_size_pt=(W * 72.0 / DPI, H * 72.0 / DPI))
 
     in_pdf = tmp_path / "mixed.pdf"
     save_pdf(in_pdf, build)
@@ -303,8 +308,14 @@ def test_monochrome_blank_page_outputs_g4_with_white_page(tmp_path, run_cli):
     in_pdf, page_truth = _synth_page(tmp_path, run_cli, "blank", seed=3)
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
+    # Blank pages normally have insufficient cues (unclassified/unfold_skipped
+    # -> photometric skipped per the passthrough rule). Relax the cue
+    # sufficiency thresholds so the blank raster is rectified and reaches the
+    # photometric stage, preserving coverage of blank-page G4 output.
+    cfg = tmp_path / "blank_cues.toml"
+    cfg.write_text("[cues]\nmin_text_lines = 0\nmin_text_coverage = 0.0\n", encoding="utf-8")
 
-    rec = _rectify(run_cli, in_pdf, out_pdf, log)[0]
+    rec = _rectify(run_cli, in_pdf, out_pdf, log, "--config", cfg)[0]
     assert rec["color_type"] == "monochrome"
     assert "binarized" in rec["photometric_flags"]
 

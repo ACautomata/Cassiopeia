@@ -179,7 +179,6 @@ def test_blank_borderless_page_is_unclassified_passthrough_with_flags(tmp_path, 
         tmp_path,
         in_pdf,
         name="blank_borderless_out",
-        config=_no_photometric_config(tmp_path),
     )
     assert len(records) == 1
     rec = records[0]
@@ -190,6 +189,10 @@ def test_blank_borderless_page_is_unclassified_passthrough_with_flags(tmp_path, 
     assert "low_confidence" in rec["flags"], rec
     assert rec["confidence"] <= 0.49
     assert rec["stages"]["geometry"]["boundary_found"] is False
+    # Default config: passthrough pages skip photometric processing entirely.
+    assert rec["color_type"] is None
+    assert "photometric_skipped" in rec["photometric_flags"]
+    assert rec["stages"]["photometric"].get("skipped") is True
     import pymupdf
 
     out_doc = pymupdf.open(str(out_pdf))
@@ -220,15 +223,18 @@ def test_mixed_pdf_runs_one_to_one_and_logs_classifier_fields(tmp_path, run_cli)
     for rec, cls in zip(records, expected):
         _assert_classifier_log_fields(rec)
         assert rec["deformation_class"] == cls, rec
-        if cls == "flat":
+        if cls in ("flat", "creased"):
             assert rec["surface_model"] is None
         else:
             # T6 selects the surface model (simple-to-complex) for curved pages.
             assert rec["surface_model"] in MODEL_NAMES, rec
         if cls == "creased":
-            # T8: creased pages are split along the crease and stitched.
+            # T8: creased pages are split along the crease and stitched; each
+            # block logs its own chosen surface model.
             assert isinstance(rec["crease_line"], dict), rec
             assert len(rec["crease_line"]["blocks"]) == 2
+            for block in rec["crease_line"]["blocks"]:
+                assert block["surface_model"] in (None,) + MODEL_NAMES, block
         # T3/T4/T5 log fields are preserved.
         for key in (
             "cues",
@@ -280,10 +286,17 @@ def test_crease_pages_split_and_stitch_through_crease_branch(tmp_path, run_cli):
         # split/per-block/stitch branch.
         assert rec["deformation_class"] == "creased", rec
         assert "crease_fallback" not in rec["flags"], rec
-        assert rec["surface_model"] in MODEL_NAMES, rec
+        # Surface models are logged per block for creased pages; the
+        # top-level surface_model is only for smoothly curved pages.
+        assert rec["surface_model"] is None, rec
         assert rec["stages"]["geometry"]["method"] == "crease_split_unroll"
-        assert rec["stages"]["geometry"]["surface_model"] in MODEL_NAMES
-        assert len(rec["crease_line"]["blocks"]) == 2
+        assert rec["stages"]["geometry"]["surface_model"] is None
+        blocks = rec["crease_line"]["blocks"]
+        assert len(blocks) == 2
+        for block in blocks:
+            assert block["deformation_class"] in ("flat", "smoothly_curved", "unclassified")
+            if block["deformation_class"] == "smoothly_curved":
+                assert block["surface_model"] in MODEL_NAMES, block
 
 
 def test_classifier_rules_are_pure_and_handle_crease_evidence():
@@ -409,10 +422,6 @@ def test_default_toml_contains_classifier_defaults():
         "boundary_residual_flat_max",
         "vertical_stroke_straight_min",
         "boundary_rectangularity_flat_min",
-        "crease_sign_consistency_min",
-        "crease_curvature_abs_min",
-        "crease_curvature_abs_max",
-        "crease_boundary_kink_min",
-        "crease_boundary_kink_ratio",
+        "unclassified_confidence_max",
     ):
         assert key in loaded["classifier"], key

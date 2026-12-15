@@ -154,14 +154,15 @@ def write_image_page(doc, rgb: np.ndarray, width_pt: float, height_pt: float):
     """Append a page of the given size showing `rgb` as a Flate Image XObject."""
     height, width = rgb.shape[:2]
     page = doc.new_page(width=width_pt, height=height_pt)
-    xref = doc.get_new_xref()
-    doc.update_object(
-        xref,
-        f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} "
-        "/ColorSpace /DeviceRGB /BitsPerComponent 8 >>",
+    xref = _new_image_xobject(
+        doc,
+        width,
+        height,
+        zlib.compress(rgb.tobytes()),
+        "/FlateDecode",
+        colorspace="/DeviceRGB",
+        bits_per_component=8,
     )
-    doc.update_stream(xref, zlib.compress(rgb.tobytes()), compress=False)
-    doc.xref_set_key(xref, "Filter", "/FlateDecode")
     page.insert_image(page.rect, xref=xref, keep_proportion=False)
     return page
 

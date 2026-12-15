@@ -29,12 +29,6 @@ _CLASSIFIER_DEFAULTS = {
     "boundary_residual_flat_max": 0.003,
     "vertical_stroke_straight_min": 0.85,
     "boundary_rectangularity_flat_min": 0.85,
-    "crease_sign_consistency_min": 0.6,
-    "crease_curvature_abs_min": 0.02,
-    "crease_curvature_abs_max": 0.2,
-    "crease_both_signs_mean_ratio": 0.25,
-    "crease_boundary_kink_min": 0.045,
-    "crease_boundary_kink_ratio": 0.85,
     "unclassified_confidence_max": 0.2,
 }
 
@@ -266,7 +260,7 @@ def _curved_violations(features: dict, cfg: dict) -> dict:
     return violations
 
 
-def _crease_evidence(features: dict, cfg: dict) -> tuple[bool, float]:
+def _crease_evidence(features: dict) -> tuple[bool, float]:
     """Dual-evidence crease rule (T8).
 
     A page is creased only when *both* independent evidences are present:
@@ -286,6 +280,17 @@ def _crease_evidence(features: dict, cfg: dict) -> tuple[bool, float]:
     return bool(evidence > 0.0), evidence
 
 
+def _classification_scores(flat_margin, flat_margins, curved_score, violations, crease_score, reasons):
+    return {
+        "flat_margin": float(flat_margin),
+        "flat_margins": {k: float(v) for k, v in flat_margins.items()},
+        "curved_score": float(curved_score),
+        "curved_violations": {k: float(v) for k, v in violations.items()},
+        "crease_score": float(crease_score),
+        "reasons": reasons,
+    }
+
+
 def classify(features: dict, cfg=None) -> Classification:
     """Classify one page from its extracted feature dictionary."""
     conf = classifier_cfg(cfg)
@@ -298,7 +303,7 @@ def classify(features: dict, cfg=None) -> Classification:
     flat_margin = min(flat_margins.values())
     violations = _curved_violations(feats, conf)
     curved_score = max(violations.values())
-    crease_candidate, crease_score = _crease_evidence(feats, conf)
+    crease_candidate, crease_score = _crease_evidence(feats)
 
     if not bool(feats.get("cue_sufficiency", False)):
         ratio = min(
@@ -308,28 +313,18 @@ def classify(features: dict, cfg=None) -> Classification:
         confidence = float(
             min(_float(conf["unclassified_confidence_max"]), 0.5 * _clip(ratio))
         )
-        scores = {
-            "flat_margin": float(flat_margin),
-            "flat_margins": {k: float(v) for k, v in flat_margins.items()},
-            "curved_score": float(curved_score),
-            "curved_violations": {k: float(v) for k, v in violations.items()},
-            "crease_score": float(crease_score),
-            "reasons": ["insufficient_cues"],
-        }
+        scores = _classification_scores(
+            flat_margin, flat_margins, curved_score, violations, crease_score, ["insufficient_cues"]
+        )
         return Classification(
             "unclassified", confidence, feats, crease_candidate, scores
         )
 
     if crease_candidate:
         confidence = _clip(0.5 + 0.49 * _clip(crease_score))
-        scores = {
-            "flat_margin": float(flat_margin),
-            "flat_margins": {k: float(v) for k, v in flat_margins.items()},
-            "curved_score": float(curved_score),
-            "curved_violations": {k: float(v) for k, v in violations.items()},
-            "crease_score": float(crease_score),
-            "reasons": ["crease_evidence"],
-        }
+        scores = _classification_scores(
+            flat_margin, flat_margins, curved_score, violations, crease_score, ["crease_evidence"]
+        )
         return Classification(
             "creased", confidence, feats, True, scores
         )
@@ -339,26 +334,16 @@ def classify(features: dict, cfg=None) -> Classification:
         reasons = ["flat_criteria_satisfied"]
         if flat_margin < 0.2:
             reasons.append("near_threshold")
-        scores = {
-            "flat_margin": float(flat_margin),
-            "flat_margins": {k: float(v) for k, v in flat_margins.items()},
-            "curved_score": float(curved_score),
-            "curved_violations": {k: float(v) for k, v in violations.items()},
-            "crease_score": float(crease_score),
-            "reasons": reasons,
-        }
+        scores = _classification_scores(
+            flat_margin, flat_margins, curved_score, violations, crease_score, reasons
+        )
         return Classification("flat", confidence, feats, False, scores)
 
     confidence = _clip(0.5 + 0.49 * _clip(curved_score))
     reasons = ["curvature_or_boundary_deviation"]
     if curved_score < 0.2:
         reasons.append("near_threshold")
-    scores = {
-        "flat_margin": float(flat_margin),
-        "flat_margins": {k: float(v) for k, v in flat_margins.items()},
-        "curved_score": float(curved_score),
-        "curved_violations": {k: float(v) for k, v in violations.items()},
-        "crease_score": float(crease_score),
-        "reasons": reasons,
-    }
+    scores = _classification_scores(
+        flat_margin, flat_margins, curved_score, violations, crease_score, reasons
+    )
     return Classification("smoothly_curved", confidence, feats, False, scores)

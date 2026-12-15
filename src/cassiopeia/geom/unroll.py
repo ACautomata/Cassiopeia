@@ -51,10 +51,10 @@ from scipy.interpolate import CubicSpline
 from scipy.optimize import least_squares
 from scipy.signal import savgol_filter
 
+from cassiopeia.geom.utils import as_rgb
+
 _GEOMETRY_DEFAULTS = {
     "isometric_tolerance": 0.002,
-    "curved_curvature_threshold": 0.03,
-    "boundary_curvature_threshold": 0.005,
     "boundary_smoothing_window": 41,
     "boundary_smoothing_polyorder": 4,
     "boundary_background_diff": 40.0,
@@ -73,26 +73,13 @@ _GEOMETRY_DEFAULTS = {
 }
 
 
-def _cfg(config) -> dict:
+def geometry_cfg(config) -> dict:
     merged = dict(_GEOMETRY_DEFAULTS)
     if isinstance(config, dict):
         section = config.get("geometry")
         if isinstance(section, dict):
             merged.update(section)
     return merged
-
-
-def _as_rgb(image) -> np.ndarray:
-    arr = np.asarray(image)
-    if arr.ndim == 2:
-        arr = np.repeat(arr[:, :, None], 3, axis=2)
-    elif arr.ndim == 3 and arr.shape[2] == 1:
-        arr = np.repeat(arr, 3, axis=2)
-    elif arr.ndim == 3 and arr.shape[2] > 3:
-        arr = arr[:, :, :3]
-    if arr.dtype != np.uint8:
-        arr = np.clip(arr, 0, 255).astype(np.uint8)
-    return np.ascontiguousarray(arr)
 
 
 @dataclass
@@ -148,8 +135,8 @@ def extract_boundary_curves(image, config=None) -> BoundaryCurves | None:
     continuous boundary lies within half a pixel of the measured pixel edge)
     and smoothed with a Savitzky-Golay filter.
     """
-    cfg = _cfg(config)
-    rgb = _as_rgb(image)
+    cfg = geometry_cfg(config)
+    rgb = as_rgb(image)
     height, width = rgb.shape[:2]
     if height < 16 or width < 16:
         return None
@@ -307,7 +294,7 @@ def fit_cylinder_model(
     curves: BoundaryCurves, width_flat: int, height_flat: int, config=None
 ) -> CylinderModel | None:
     """Fit the circular-cylinder perspective model to the boundary curves."""
-    cfg = _cfg(config)
+    cfg = geometry_cfg(config)
     W = float(width_flat)
     H = float(height_flat)
     xs = np.asarray(curves.xs, dtype=float)
@@ -505,8 +492,8 @@ class UnrollResult:
         return self.mapping.image_to_flat(x, y)
 
 
-def _interpolation_flag(config) -> int:
-    name = str(_cfg(config).get("unroll_interpolation", "linear")).lower()
+def interpolation_flag(config) -> int:
+    name = str(geometry_cfg(config).get("unroll_interpolation", "linear")).lower()
     if name == "cubic":
         return cv2.INTER_CUBIC
     if name == "nearest":
@@ -527,7 +514,7 @@ def unroll_cylinder(
     Performs exactly one ``cv2.remap`` resampling of the original raster.
     Returns ``None`` when no boundary curves or model fit are available.
     """
-    rgb = _as_rgb(image)
+    rgb = as_rgb(image)
     if width_out is None:
         width_out = rgb.shape[1]
     if height_out is None:
@@ -540,13 +527,13 @@ def unroll_cylinder(
     if model is None:
         return None
     mapping = UnrollMapping.from_model(model, curves, width_out, height_out)
-    inset = float(_cfg(config).get("edge_inset_px", 0.5))
+    inset = float(geometry_cfg(config).get("edge_inset_px", 0.5))
     map_x, map_y = mapping.remap_maps(inset_px=inset)
     rectified = cv2.remap(
         rgb,
         map_x,
         map_y,
-        interpolation=_interpolation_flag(config),
+        interpolation=interpolation_flag(config),
         borderMode=cv2.BORDER_REPLICATE,
     )
     return UnrollResult(

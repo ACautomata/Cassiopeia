@@ -81,7 +81,6 @@ DEFAULT_CONFIG = {
         "vertical_stroke_max_angle_deg": 35.0,
         "vertical_stroke_max_width_frac": 0.05,
         "curvature_sign_eps": 0.03,
-        "ridge_enabled": False,
     },
     # Quality score weights (T4).
     "quality": {
@@ -101,8 +100,6 @@ DEFAULT_CONFIG = {
         "min_rectangularity": 0.9,
         "rectangularity_residual_scale": 0.05,
         "isometric_tolerance": 0.002,
-        "curved_curvature_threshold": 0.03,
-        "boundary_curvature_threshold": 0.005,
         "boundary_smoothing_window": 41,
         "boundary_smoothing_polyorder": 4,
         "boundary_background_diff": 40.0,
@@ -125,7 +122,14 @@ DEFAULT_CONFIG = {
         "model_tolerance_cone": 0.0015,
         "model_tolerance_general_developable": 0.001,
         "model_infeasible_residual": 1.0,
+        "cone_contour_points": 160,
+        "cone_max_nfev": 60,
+        "cone_flat_apex_y_factor": 1.18,
+        "cone_initial_scale": 0.9,
+        "general_boundary_samples": 600,
         "general_height_smooth_degree": 10,
+        "general_depth_min": 1.0,
+        "general_depth_max": 1.0e9,
     },
     # Rule-based deformation classifier (T7). Appended last to minimise merge
     # conflicts with parallel tickets.
@@ -135,12 +139,6 @@ DEFAULT_CONFIG = {
         "boundary_residual_flat_max": 0.003,
         "vertical_stroke_straight_min": 0.85,
         "boundary_rectangularity_flat_min": 0.85,
-        "crease_sign_consistency_min": 0.6,
-        "crease_curvature_abs_min": 0.02,
-        "crease_curvature_abs_max": 0.2,
-        "crease_both_signs_mean_ratio": 0.25,
-        "crease_boundary_kink_min": 0.045,
-        "crease_boundary_kink_ratio": 0.85,
         "unclassified_confidence_max": 0.2,
     },
     # Crease detection / dual-evidence / block splitting (T8). Appended at the
@@ -166,7 +164,6 @@ DEFAULT_CONFIG = {
         "block_curvature_min": 0.012,
         "crease_line_tolerance_px": 4.0,
         "truth_deviation_tolerance": 0.002,
-        "truth_pixel_mad_max": 15.0,
     },
     # End-to-end acceptance/report targets (T10). Appended last to minimise
     # merge conflicts with parallel tickets.

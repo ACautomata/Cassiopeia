@@ -30,6 +30,7 @@ import cv2
 import numpy as np
 
 from cassiopeia.cues.base import CueBackend, CueResult
+from cassiopeia.geom.utils import dark_canvas_config
 
 _DEFAULTS = {
     "min_text_lines": 3,
@@ -46,7 +47,6 @@ _DEFAULTS = {
     "vertical_stroke_max_angle_deg": 35.0,
     "vertical_stroke_max_width_frac": 0.05,
     "curvature_sign_eps": 0.03,
-    "ridge_enabled": False,
 }
 
 
@@ -95,21 +95,27 @@ def _dist_to_segment(points, a, b):
     return np.linalg.norm(points - proj, axis=1)
 
 
-def _page_boundary(bgr, cue_cfg):
+def _page_boundary(bgr, cue_cfg, dark_cfg=None):
     """Detect page mask and page quad metrics.
 
     Returns (mask uint8, page_area_px, found, quad, quad_residual,
     rectangularity).
     """
     height, width = bgr.shape[:2]
+    if dark_cfg is None:
+        dark_cfg = dark_canvas_config(None)
     border = np.concatenate(
         [bgr[0], bgr[-1], bgr[:, 0], bgr[:, -1]], axis=0
     ).astype(np.float32)
     bg = np.median(border, axis=0)
     near_bg = (
-        np.abs(border - bg[None, :]).max(axis=1) < 25.0
+        np.abs(border - bg[None, :]).max(axis=1)
+        < float(dark_cfg["dark_canvas_background_tolerance"])
     ).mean()
-    dark_canvas = float(bg.mean()) < 100.0 and near_bg > 0.5
+    dark_canvas = (
+        float(bg.mean()) < float(dark_cfg["dark_canvas_max_mean"])
+        and float(near_bg) > float(dark_cfg["dark_canvas_border_uniformity_min"])
+    )
 
     if not dark_canvas:
         mask = np.full((height, width), 255, dtype=np.uint8)
@@ -401,8 +407,9 @@ class ClassicalBackend(CueBackend):
         height, width = bgr.shape[:2]
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
 
+        dark_cfg = dark_canvas_config(cfg)
         mask, page_area, boundary_found, quad, quad_res, rectang = _page_boundary(
-            bgr, cue_cfg
+            bgr, cue_cfg, dark_cfg
         )
         if mask.any():
             ys, _ = np.nonzero(mask)
