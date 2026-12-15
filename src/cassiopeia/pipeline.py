@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
+from cassiopeia.classify import build_features, classify
 from cassiopeia.cues import (
     CueResult,
     features_from_cues,
@@ -24,7 +25,6 @@ from cassiopeia.geom.models import (
 from cassiopeia.geom.unroll import (
     compute_truth_deviation,
     extract_boundary_curves,
-    provisional_curved_signals,
 )
 from cassiopeia.logging_jsonl import write_jsonl
 from cassiopeia.pdf_io import (
@@ -55,6 +55,7 @@ def _new_record(page_index: int) -> dict:
         "effective_dpi": None,
         "output_page_size_pt": None,
         "deformation_class": None,
+        "confidence": None,
         "boundary_quad_residual": None,
         "boundary_rectangularity": None,
         # T5 geometry / surface-model fields (keys present on every page).
@@ -207,6 +208,7 @@ def _apply_curved_geometry(
         "model_residuals": residuals,
         "selection": selection_info,
     }
+
     geom.update(result.model.diagnostics())
     if curves is not None:
         geom["boundary"] = curves.summary()
@@ -223,30 +225,109 @@ def _apply_curved_geometry(
     return result.image, base
 
 
-def _apply_geometry(
-    record, input_rgb, config, cues_before, truth_page=None, force_model=None
+def _rectify_curved(
+    rgb, config, cues_before, curves, classification, truth_page, force_model=None
 ):
-    """Provisional geometry dispatch (T6 surface models over T3/T5).
+    """Curved-surface dispatch hook: T7 class -> T6 surface-model selection.
 
-    Pages with curved boundary/text signals are unrolled by the selected
-    surface model (cylinder -> cone -> general_developable, or forced); flat
-    pages go through T3 planar homography rectification (T7 replaces this
-    provisional dispatch).
+    The classifier has already decided the page is curved (smoothly_curved or
+    creased); T6 evaluates cylinder -> cone -> general_developable (or honours
+    ``--force-model``) and renders the selected model.
+    """
+    return _apply_curved_geometry(
+        rgb,
+        config,
+        cues_before,
+        curves,
+        classification.as_log(),
+        truth_page,
+        force_model=force_model,
+    )
+
+
+def _apply_geometry(
+    record,
+    input_rgb,
+    config,
+    cues_before,
+    classification,
+    curves,
+    truth_page=None,
+    force_model=None,
+):
+    """Classifier-driven geometry dispatch (T7) over T6 surface models.
+
+    * flat -> T3 planar homography
+    * smoothly_curved -> curved branch (T6 surface-model selection)
+    * creased -> curved branch + ``crease_unhandled`` (provisional until T8)
+    * unclassified -> boundary homography fallback if a boundary is found,
+      else pass-through; both carry ``low_confidence``.
     """
     rgb = np.asarray(input_rgb)
-    curves = extract_boundary_curves(rgb, config)
-    signals = provisional_curved_signals(cues_before, curves, config)
-    if signals["curved"]:
-        curved = _apply_curved_geometry(
-            rgb, config, cues_before, curves, signals, truth_page,
+    cls = classification.deformation_class
+    dispatch = classification.as_log()
+
+    if cls in ("smoothly_curved", "creased"):
+        curved = _rectify_curved(
+            rgb,
+            config,
+            cues_before,
+            curves,
+            classification,
+            truth_page,
             force_model=force_model,
         )
         if curved is not None:
-            return curved
+            output_rgb, fields = curved
+            fields = dict(fields)
+            flags = list(fields.get("flags", []))
+            if cls == "creased":
+                fields["deformation_class"] = "creased"
+                if "crease_unhandled" not in flags:
+                    flags.append("crease_unhandled")
+            fields["flags"] = flags
+            geom = dict(fields.get("stages", {}).get("geometry", {}))
+            geom["dispatch"] = dispatch
+            fields["stages"] = {"geometry": geom}
+            return output_rgb, fields
+        # Model fit failed: fall back to the planar/passthrough path, keeping
+        # the classifier's class and the crease flag when applicable.
+        output_rgb, fields = _apply_flat_geometry(rgb, config)
+        fields = dict(fields)
+        fields["deformation_class"] = cls
+        flags = list(fields.get("flags", []))
+        if cls == "creased" and "crease_unhandled" not in flags:
+            flags.append("crease_unhandled")
+        fields["flags"] = flags
+        geom = dict(fields.get("stages", {}).get("geometry", {}))
+        geom["dispatch"] = dispatch
+        fields["stages"] = {"geometry": geom}
+        return output_rgb, fields
+
+    if cls == "unclassified":
+        output_rgb, fields = _apply_flat_geometry(rgb, config)
+        fields = dict(fields)
+        geom = dict(fields.get("stages", {}).get("geometry", {}))
+        boundary_found = bool(geom.get("boundary_found", False))
+        flags = ["low_confidence"]
+        if not boundary_found:
+            flags = ["boundary_not_found", "low_confidence"]
+        insuff = cues_before is None or not bool(cues_before.cue_sufficiency)
+        if insuff:
+            flags.append("unfold_skipped")
+        geom["dispatch"] = dispatch
+        geom["fallback"] = "homography" if boundary_found else "passthrough"
+        fields["flags"] = flags
+        fields["deformation_class"] = "unclassified"
+        fields["stages"] = {"geometry": geom}
+        return output_rgb, fields
+
+    # Default: flat -> T3 planar homography.
     output_rgb, fields = _apply_flat_geometry(rgb, config)
     fields = dict(fields)
+    fields["deformation_class"] = "flat"
     geom = dict(fields.get("stages", {}).get("geometry", {}))
-    geom["dispatch"] = signals
+    geom["dispatch"] = dispatch
     fields["stages"] = {"geometry": geom}
     return output_rgb, fields
 
@@ -284,7 +365,9 @@ def _truth_pages(truth) -> dict:
     return out
 
 
-def _apply_cues(record, input_rgb, output_rgb, config, before_result=None) -> None:
+def _apply_cues(
+    record, input_rgb, output_rgb, config, before_result=None, features=None
+) -> None:
     """Compute before/after shape cues and quality scores for a raster page."""
     backend = get_backend(cfg=config)
     if before_result is not None:
@@ -304,7 +387,9 @@ def _apply_cues(record, input_rgb, output_rgb, config, before_result=None) -> No
     record["text_line_residual_before"] = before.text_line_residual
     record["text_line_residual_after"] = after.text_line_residual
     record["vertical_stroke_straightness"] = float(before.vertical_stroke_straightness)
-    record["features"] = features_from_cues(before, config)
+    record["features"] = (
+        dict(features) if features is not None else features_from_cues(before, config)
+    )
     record["quality_score_before"] = quality_before
     record["quality_score_after"] = quality_after
     record["quality_score"] = quality_after
@@ -365,21 +450,32 @@ def process_page(
     if effective_dpi < float(config["pdf"]["min_dpi"]) - 1e-3:
         record["flags"].append("low_resolution")
 
-    # Probe cues on the input once; reused for provisional geometry dispatch
-    # and for the before-cues stage (after cues are computed on the output).
+    # Probe cues on the input once; reused for the T7 classifier features and
+    # for the before-cues stage (after cues are computed on the output).
     backend = get_backend(cfg=config)
     before_result = _extract_cues(backend, raster.rgb, config)
     truth_page = None
     if truth_pages:
         truth_page = truth_pages.get(int(page_index))
 
-    # T3/T5 geometry stage: planar homography for flat pages, cylindrical
-    # isometric unrolling for pages judged non-planar.
+    # T7 rule-based classifier: pure function of the extracted input cues and
+    # boundary height-sag signal; drives the geometry dispatch below.
+    curves = extract_boundary_curves(raster.rgb, config)
+    features = build_features(before_result[0], curves, config)
+    classification = classify(features, config)
+    record["confidence"] = classification.confidence
+    record["stages"]["classify"] = classification.as_log()
+
+    # Classifier-driven geometry dispatch: flat -> homography, smoothly_curved
+    # / creased -> curved branch, unclassified -> homography fallback or
+    # pass-through with low_confidence.
     output_rgb, geometry_fields = _apply_geometry(
         record,
         raster.rgb,
         config,
         before_result[0],
+        classification,
+        curves,
         truth_page=truth_page,
         force_model=force_model,
     )
@@ -396,7 +492,14 @@ def process_page(
 
     width_pt, height_pt = _output_page_size(page, page_size)
     record["output_page_size_pt"] = [width_pt, height_pt]
-    _apply_cues(record, raster.rgb, output_rgb, config, before_result=before_result)
+    _apply_cues(
+        record,
+        raster.rgb,
+        output_rgb,
+        config,
+        before_result=before_result,
+        features=features,
+    )
 
     # T9 photometric stage runs right before the PDF page is written and
     # never changes pixel dimensions or page geometry.

@@ -89,7 +89,7 @@ DEFAULT_CONFIG = {
         "weight_horizontalness": 0.15,
         "weight_vertical_stroke": 0.2,
         "weight_boundary": 0.25,
-        "residual_scale": 0.01,
+        "residual_scale": 0.03,
         "horizontal_scale_deg": 10.0,
     },
     # Cylindrical isometric unrolling (T5). Appended at the end to minimise
@@ -123,6 +123,22 @@ DEFAULT_CONFIG = {
         "model_tolerance_cone": 0.0015,
         "model_tolerance_general_developable": 0.001,
         "model_infeasible_residual": 1.0,
+    },
+    # Rule-based deformation classifier (T7). Appended last to minimise merge
+    # conflicts with parallel tickets.
+    "classifier": {
+        "curvature_zero_tol": 0.02,
+        "boundary_sag_zero_tol": 0.005,
+        "boundary_residual_flat_max": 0.003,
+        "vertical_stroke_straight_min": 0.85,
+        "boundary_rectangularity_flat_min": 0.9,
+        "crease_sign_consistency_min": 0.6,
+        "crease_curvature_abs_min": 0.02,
+        "crease_curvature_abs_max": 0.2,
+        "crease_both_signs_mean_ratio": 0.25,
+        "crease_boundary_kink_min": 0.045,
+        "crease_boundary_kink_ratio": 0.85,
+        "unclassified_confidence_max": 0.2,
     },
 }
 

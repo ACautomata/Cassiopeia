@@ -62,8 +62,14 @@ def test_three_page_raster_pdf_preserves_pages_pixels_mediabox_and_log(tmp_path,
     assert len(records) == 3
     for i, rec in enumerate(records):
         assert rec["page_index"] == i
-        # Full-bleed pattern raster has no page border -> T3 boundary_not_found passthrough.
-        assert rec["flags"] == ["boundary_not_found"]
+        # Full-bleed pattern raster has no page border -> T3 boundary_not_found
+        # passthrough. With T7 the page has insufficient text cues, so it is
+        # classified unclassified (low_confidence + unfold_skipped).
+        assert rec["flags"] == [
+            "boundary_not_found",
+            "low_confidence",
+            "unfold_skipped",
+        ]
         assert isinstance(rec["processing_time_ms"], (int, float))
         assert rec["processing_time_ms"] >= 0
         assert rec["error"] is None
@@ -160,7 +166,12 @@ def test_raster_page_with_text_layer_drops_text_and_flags(tmp_path, run_cli):
     assert np.array_equal(rendered, img)
     records = read_log(log)
     assert len(records) == 1
-    assert records[0]["flags"] == ["text_layer_dropped", "boundary_not_found"]
+    assert records[0]["flags"] == [
+        "text_layer_dropped",
+        "boundary_not_found",
+        "low_confidence",
+        "unfold_skipped",
+    ]
 
 
 def test_corrupt_page_passes_through_with_error_and_other_pages_normal(tmp_path, run_cli):
@@ -197,8 +208,10 @@ def test_corrupt_page_passes_through_with_error_and_other_pages_normal(tmp_path,
     records = read_log(log)
     assert len(records) == 3
     assert [rec["page_index"] for rec in records] == [0, 1, 2]
-    assert records[0]["flags"] == ["boundary_not_found"] and records[0]["error"] is None
-    assert records[2]["flags"] == ["boundary_not_found"] and records[2]["error"] is None
+    # T7: featureless pattern pages have insufficient cues -> unclassified.
+    no_cues = ["boundary_not_found", "low_confidence", "unfold_skipped"]
+    assert records[0]["flags"] == no_cues and records[0]["error"] is None
+    assert records[2]["flags"] == no_cues and records[2]["error"] is None
     assert records[1]["flags"] == ["corrupted"]
     assert isinstance(records[1]["error"], str) and records[1]["error"]
 
@@ -223,8 +236,17 @@ def test_low_resolution_page_flagged_by_default_threshold(tmp_path, run_cli):
     assert result.returncode == 0, result.stderr
     records = read_log(log)
     assert len(records) == 2
-    assert records[0]["flags"] == ["boundary_not_found"]
-    assert records[1]["flags"] == ["low_resolution", "boundary_not_found"]
+    assert records[0]["flags"] == [
+        "boundary_not_found",
+        "low_confidence",
+        "unfold_skipped",
+    ]
+    assert records[1]["flags"] == [
+        "low_resolution",
+        "boundary_not_found",
+        "low_confidence",
+        "unfold_skipped",
+    ]
     # Flagged page still produces pixel-exact output.
     out_doc = pymupdf.open(str(out_pdf))
     for index, img in [(0, normal), (1, low_res)]:
@@ -281,7 +303,12 @@ def test_repo_default_toml_matches_no_config_defaults(tmp_path, run_cli):
     )
     assert result.returncode == 0, result.stderr
 
-    assert read_log(log_default)[0]["flags"] == ["low_resolution", "boundary_not_found"]
+    assert read_log(log_default)[0]["flags"] == [
+        "low_resolution",
+        "boundary_not_found",
+        "low_confidence",
+        "unfold_skipped",
+    ]
     assert read_log(log_toml)[0]["flags"] == read_log(log_default)[0]["flags"]
 
 
@@ -324,12 +351,13 @@ def test_mixed_document_logs_one_line_per_page_in_input_order(tmp_path, run_cli)
     assert len(lines) == 5
     records = read_log(log)
     assert [rec["page_index"] for rec in records] == list(range(5))
+    unclassified_no_boundary = {"boundary_not_found", "low_confidence", "unfold_skipped"}
     expected_flags = [
-        {"boundary_not_found"},
+        unclassified_no_boundary,
         {"vector"},
-        {"text_layer_dropped", "low_resolution", "boundary_not_found"},
+        {"text_layer_dropped", "low_resolution"} | unclassified_no_boundary,
         {"corrupted"},
-        {"text_layer_dropped", "boundary_not_found"},
+        {"text_layer_dropped"} | unclassified_no_boundary,
     ]
     for rec, expected in zip(records, expected_flags):
         assert isinstance(rec["flags"], list)
@@ -412,4 +440,8 @@ def test_jpeg_encoded_embedded_raster_is_extracted_and_written_as_flate(
     imgs = out_doc[0].get_images(full=True)
     assert len(imgs) == 1
     assert out_doc.xref_get_key(imgs[0][0], "Filter")[1] == "/FlateDecode"
-    assert read_log(log)[0]["flags"] == ["boundary_not_found"]
+    assert read_log(log)[0]["flags"] == [
+        "boundary_not_found",
+        "low_confidence",
+        "unfold_skipped",
+    ]
