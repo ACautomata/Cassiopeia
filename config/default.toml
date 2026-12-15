@@ -2,6 +2,7 @@
 [pdf]
 min_dpi = 150.0
 min_page_coverage = 0.5
+
 [photometric]
 enabled = true
 color_saturation_mean_threshold = 20.0
@@ -38,3 +39,29 @@ demoire_notch_sigma_frac = 0.01
 demoire_bilateral_d = 3
 demoire_bilateral_sigma_color = 25.0
 demoire_bilateral_sigma_space = 3.0
+
+[cues]
+backend = "classical"
+min_text_lines = 3
+min_text_coverage = 0.02
+ink_background_diff = 40
+line_dilate_width_frac = 0.035
+line_dilate_height_frac = 0.012
+line_min_width_frac = 0.15
+line_min_area = 30
+line_max_height_frac = 0.16
+line_min_letter_area = 8
+line_bin_points = 9
+vertical_stroke_length_frac = 0.018
+vertical_stroke_max_angle_deg = 35.0
+vertical_stroke_max_width_frac = 0.05
+curvature_sign_eps = 0.03
+ridge_enabled = false
+
+[quality]
+weight_text_straightness = 0.4
+weight_horizontalness = 0.15
+weight_vertical_stroke = 0.2
+weight_boundary = 0.25
+residual_scale = 0.01
+horizontal_scale_deg = 10.0
