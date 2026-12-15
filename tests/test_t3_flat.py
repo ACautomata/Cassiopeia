@@ -40,6 +40,17 @@ MAX_RESIDUAL = float(DEFAULT_CFG["boundary"]["max_quad_residual"])
 BG_TOL = int(DEFAULT_CFG["boundary"]["background_tolerance"])
 
 
+def _no_photometric_config(tmp_path):
+    """Config with the T9 photometric stage disabled.
+
+    T3 tests isolate the geometry stage: pixel-exact single-resample and
+    pass-through assertions must not be altered by photometric tone mapping.
+    """
+    path = tmp_path / "no_photometric.toml"
+    path.write_text("[photometric]\nenabled = false\n", encoding="utf-8")
+    return path
+
+
 def _decode_png_b64(b64: str) -> np.ndarray:
     img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
     return np.asarray(img, dtype=np.uint8)
@@ -243,7 +254,16 @@ def test_flat_families_rectify_to_truth_source_with_high_rectangularity(
 
     out_pdf = tmp_path / "out.pdf"
     log_path = tmp_path / "pages.jsonl"
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log_path)
+    result = run_cli(
+        "rectify",
+        in_pdf,
+        "-o",
+        out_pdf,
+        "--log",
+        log_path,
+        "--config",
+        _no_photometric_config(tmp_path),
+    )
     assert result.returncode == 0, result.stderr
 
     records = read_log(log_path)
@@ -338,7 +358,16 @@ def test_rectification_resamples_exactly_once(tmp_path, run_cli):
     out_pdf = tmp_path / "out.pdf"
     log_path = tmp_path / "pages.jsonl"
 
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log_path)
+    result = run_cli(
+        "rectify",
+        in_pdf,
+        "-o",
+        out_pdf,
+        "--log",
+        log_path,
+        "--config",
+        _no_photometric_config(tmp_path),
+    )
     assert result.returncode == 0, result.stderr
 
     rec = read_log(log_path)[0]
@@ -389,7 +418,16 @@ def test_pages_without_page_boundary_pass_through_with_flag(tmp_path, run_cli):
     out_pdf = tmp_path / "out.pdf"
     log_path = tmp_path / "pages.jsonl"
 
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log_path)
+    result = run_cli(
+        "rectify",
+        in_pdf,
+        "-o",
+        out_pdf,
+        "--log",
+        log_path,
+        "--config",
+        _no_photometric_config(tmp_path),
+    )
     assert result.returncode == 0, result.stderr
 
     records = read_log(log_path)
@@ -430,7 +468,16 @@ def test_mixed_flat_and_borderless_pages_log_independently(tmp_path, run_cli):
     save_pdf(in_pdf, build)
     out_pdf = tmp_path / "out.pdf"
     log_path = tmp_path / "pages.jsonl"
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log_path)
+    result = run_cli(
+        "rectify",
+        in_pdf,
+        "-o",
+        out_pdf,
+        "--log",
+        log_path,
+        "--config",
+        _no_photometric_config(tmp_path),
+    )
     assert result.returncode == 0, result.stderr
     records = read_log(log_path)
     assert len(records) == 3
@@ -455,7 +502,8 @@ def test_geometry_thresholds_are_configurable(tmp_path, run_cli):
     log_path = tmp_path / "pages.jsonl"
     config_path = tmp_path / "tight.toml"
     config_path.write_text(
-        f"[boundary]\nmax_quad_residual = 0.0001\n\n[geometry]\nmin_rectangularity = 0.99\n",
+        f"[boundary]\nmax_quad_residual = 0.0001\n\n[geometry]\nmin_rectangularity = 0.99\n"
+        "\n[photometric]\nenabled = false\n",
         encoding="utf-8",
     )
     result = run_cli(

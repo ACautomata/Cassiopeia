@@ -28,8 +28,9 @@ def test_three_page_raster_pdf_preserves_pages_pixels_mediabox_and_log(tmp_path,
     save_pdf(in_pdf, lambda doc: [add_raster_page(doc, img) for img in images])
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
+    config = _no_photometric_config(tmp_path)
 
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     assert out_pdf.exists()
@@ -67,6 +68,19 @@ def test_three_page_raster_pdf_preserves_pages_pixels_mediabox_and_log(tmp_path,
         assert rec["processing_time_ms"] >= 0
         assert rec["error"] is None
 
+
+
+def _no_photometric_config(tmp_path):
+    """Config isolating T1's pixel-exact extraction/writing contract.
+
+    With T9 integrated, default rectify photometrically processes raster
+    pages (binarization/G4/MRC for monochrome, background flattening for
+    color), so pixel-exact roundtrip tests disable the photometric stage via
+    `[photometric] enabled = false`. T1 still tests its own layer here.
+    """
+    cfg = tmp_path / "no_photometric.toml"
+    cfg.write_text("[photometric]\nenabled = false\n", encoding="utf-8")
+    return cfg
 
 
 @pytest.mark.parametrize(
@@ -136,7 +150,8 @@ def test_raster_page_with_text_layer_drops_text_and_flags(tmp_path, run_cli):
 
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    config = _no_photometric_config(tmp_path)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     out_doc = pymupdf.open(str(out_pdf))
@@ -164,7 +179,8 @@ def test_corrupt_page_passes_through_with_error_and_other_pages_normal(tmp_path,
     save_pdf(in_pdf, build)
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    config = _no_photometric_config(tmp_path)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     out_doc = pymupdf.open(str(out_pdf))
@@ -200,8 +216,9 @@ def test_low_resolution_page_flagged_by_default_threshold(tmp_path, run_cli):
     )
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
+    config = _no_photometric_config(tmp_path)
 
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     records = read_log(log)
@@ -284,8 +301,9 @@ def test_mixed_document_logs_one_line_per_page_in_input_order(tmp_path, run_cli)
     save_pdf(in_pdf, build)
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
+    config = _no_photometric_config(tmp_path)
 
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     in_doc = pymupdf.open(str(in_pdf))
@@ -383,8 +401,9 @@ def test_jpeg_encoded_embedded_raster_is_extracted_and_written_as_flate(
     save_pdf(in_pdf, lambda doc: add_jpeg_raster_page(doc, img))
     out_pdf = tmp_path / "out.pdf"
     log = tmp_path / "pages.jsonl"
+    config = _no_photometric_config(tmp_path)
 
-    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log)
+    result = run_cli("rectify", in_pdf, "-o", out_pdf, "--log", log, "--config", config)
 
     assert result.returncode == 0, result.stderr
     out_doc = pymupdf.open(str(out_pdf))
