@@ -8,13 +8,18 @@ residuals in ``model_residuals``.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import math
 from pathlib import Path
 
 import numpy as np
+import pymupdf
 import pytest
+from PIL import Image
 
+from cassiopeia.config import ConfigLoader
 from pdf_helpers import read_log, render_at_image_resolution
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -67,17 +72,11 @@ def _rectify(run_cli, tmp_path, in_pdf, truth=None, name="rectified", extra=()):
 
 
 def _decode_source_png(truth_page):
-    import base64
-    import io
-    from PIL import Image
-
     data = base64.b64decode(truth_page["source_png_base64"])
     return np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
 
 
 def _geometry_cfg():
-    from cassiopeia.config import ConfigLoader
-
     return ConfigLoader.load()["geometry"]
 
 
@@ -96,8 +95,6 @@ def _assert_three_residuals(rec):
 
 def _run_family(run_cli, tmp_path, family, name):
     """Generate and rectify 3 seeds x 5 pages of one synth family."""
-    from cassiopeia.config import ConfigLoader
-
     tol_iso = float(ConfigLoader.load()["geometry"]["isometric_tolerance"])
     records = []
     pixel_checks = []
@@ -114,8 +111,6 @@ def _run_family(run_cli, tmp_path, family, name):
             name=f"{name}_out_s{seed}",
         )
         assert len(recs) == PAGES_PER_SEED
-        import pymupdf
-
         out_doc = pymupdf.open(str(out_pdf))
         try:
             for rec, truth_page in zip(recs, truth["pages"]):
@@ -223,8 +218,6 @@ def test_model_residuals_logged_for_every_curved_page_without_truth(tmp_path, ru
 
 
 def test_force_model_each_surface_model(tmp_path, run_cli):
-    from cassiopeia.config import ConfigLoader
-
     tol_iso = float(ConfigLoader.load()["geometry"]["isometric_tolerance"])
     cases = (
         ("cylinder", "cylinder"),

@@ -6,8 +6,11 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pymupdf
 import pytest
 
+from cassiopeia.classify import DeformationClassifier
+from cassiopeia.config import DEFAULT_CONFIG, ConfigLoader
 from pdf_helpers import add_raster_page, read_log, render_at_image_resolution, save_pdf
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -193,8 +196,6 @@ def test_blank_borderless_page_is_unclassified_passthrough_with_flags(tmp_path, 
     assert rec["color_type"] is None
     assert "photometric_skipped" in rec["photometric_flags"]
     assert rec["stages"]["photometric"].get("skipped") is True
-    import pymupdf
-
     out_doc = pymupdf.open(str(out_pdf))
     restored = render_at_image_resolution(out_doc, 0, white)
     out_doc.close()
@@ -206,8 +207,6 @@ def test_mixed_pdf_runs_one_to_one_and_logs_classifier_fields(tmp_path, run_cli)
     out_pdf, records = _rectify(
         run_cli, tmp_path, pdf, name="mixed_out", config=_no_photometric_config(tmp_path)
     )
-    import pymupdf
-
     out_doc = pymupdf.open(str(out_pdf))
     assert len(out_doc) == 6
     out_doc.close()
@@ -300,9 +299,6 @@ def test_crease_pages_split_and_stitch_through_crease_branch(tmp_path, run_cli):
 
 
 def test_classifier_rules_are_pure_and_handle_crease_evidence():
-    from cassiopeia.classify import DeformationClassifier
-    from cassiopeia.config import ConfigLoader
-
     cfg = ConfigLoader.load()
     base = {
         "boundary_quad_residual": 0.0008,
@@ -411,8 +407,6 @@ def test_classifier_thresholds_are_configurable(tmp_path, run_cli):
 
 
 def test_default_toml_contains_classifier_defaults():
-    from cassiopeia.config import DEFAULT_CONFIG, ConfigLoader
-
     loaded = ConfigLoader.load(REPO_ROOT / "config" / "default.toml")
     assert loaded == DEFAULT_CONFIG
     assert "classifier" in loaded

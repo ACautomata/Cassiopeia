@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import io
 import json
 import math
 from pathlib import Path
 
 import numpy as np
+import pymupdf
 import pytest
+from PIL import Image
 
+from cassiopeia.config import ConfigLoader
+from cassiopeia.geom import unroll as unroll_mod
+from cassiopeia.geom.unroll import CylinderUnroller
+from cassiopeia.pdf_io import PageRasterExtractor
 from pdf_helpers import read_log, render_at_image_resolution
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -64,24 +72,16 @@ def _rectify(
 
 
 def _decode_source_png(truth_page):
-    import base64
-    import io
-    from PIL import Image
-
     data = base64.b64decode(truth_page["source_png_base64"])
     return np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
 
 
 def _isometric_tolerance():
-    from cassiopeia.config import ConfigLoader
-
     return float(ConfigLoader.load()["geometry"]["isometric_tolerance"])
 
 
 def test_cylinder_pages_unrolled_isometrically_within_tolerance(tmp_path, run_cli):
     """Synthetic cylinder pages: curved pages unroll, log fields + deviation + quality."""
-    import pymupdf
-
     tol = _isometric_tolerance()
     records = []
     for seed in SEEDS:
@@ -159,7 +159,6 @@ def test_blank_cylinder_page_unclassified_homography_fallback(tmp_path, run_cli)
         isolate_photometric=True,
     )
     assert len(records) == 3
-    import pymupdf
 
     in_doc = pymupdf.open(str(pdf))
     out_doc = pymupdf.open(str(out_pdf))
@@ -193,12 +192,6 @@ def test_flat_similarity_page_is_not_unrolled(tmp_path, run_cli):
 
 def test_ruling_arc_length_is_preserved_measured_from_truth_field(tmp_path, run_cli):
     """Isometricity along rulings: source vertical grid steps map to equal arc length."""
-    import pymupdf
-
-    from cassiopeia.config import ConfigLoader
-    from cassiopeia.geom.unroll import CylinderUnroller
-    from cassiopeia.pdf_io import PageRasterExtractor
-
     config = ConfigLoader.load()
     tol = _isometric_tolerance()
     pdf, truth_path = _synth(run_cli, tmp_path, "cylinder", 3, seed=5, name="arc")
@@ -243,12 +236,6 @@ def test_ruling_arc_length_is_preserved_measured_from_truth_field(tmp_path, run_
 
 def test_unroll_performs_exactly_one_remap(tmp_path, run_cli):
     """The unroller resamples the source raster exactly once (single interpolation)."""
-    import pymupdf
-
-    from cassiopeia.config import ConfigLoader
-    from cassiopeia.geom import unroll as unroll_mod
-    from cassiopeia.pdf_io import PageRasterExtractor
-
     config = ConfigLoader.load()
     pdf, _ = _synth(run_cli, tmp_path, "cylinder", 2, seed=6, name="one_remap")
     doc = pymupdf.open(str(pdf))

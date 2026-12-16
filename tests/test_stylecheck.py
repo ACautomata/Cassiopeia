@@ -112,6 +112,12 @@ def test_checker_itself_passes_strict_rules():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_repository_passes_stylecheck():
+    result = _run_stylecheck()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == ""
+
+
 def test_default_scan_uses_repository_root(tmp_path):
     bad = _install_fixture(tmp_path, "violation_r1_free_function.py.fixture", "src/cassiopeia/bad.py")
     _install_fixture(tmp_path, "exempt_tests.py.fixture", "tests/test_ok.py")
