@@ -1,3 +1,8 @@
+## Coding standards
+
+- Before writing or reviewing code, read `CODING_STANDARDS.md`: it lists the Python and architecture hard rules, exemptions, and sources. Rule violations are hard defects; do not skip them because existing code does the same.
+- Run the test suite with `PYTHONPATH=src pytest -q`.
+
 ## Agent skills
 
 ### Issue tracker
