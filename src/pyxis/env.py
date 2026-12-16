@@ -6,9 +6,13 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
-from pyxis.adapters.degradation import BoundaryDegradationEstimator
+from pyxis.adapters.degradation import (
+    BoundaryDegradationEstimator,
+    PhotometricDegradationEstimator,
+)
 from pyxis.adapters.render import Cv2PageRenderer
 from pyxis.adapters.tools.flat import FlatRectificationTool
+from pyxis.adapters.tools.photo import PhotometricRestorationTool
 from pyxis.core.actions import NUM_ACTIONS, RestorationAction
 from pyxis.core.page import PageState
 from pyxis.core.session import RestorationSession
@@ -38,8 +42,12 @@ class PyxisEnv:
         self.max_steps = int(max_steps)
         renderer = Cv2PageRenderer(preview_size=preview_size)
         estimator = BoundaryDegradationEstimator()
+        photometric_estimator = PhotometricDegradationEstimator()
         tools = {
             RestorationAction.FLAT: FlatRectificationTool(renderer, estimator),
+            RestorationAction.PHOTO: PhotometricRestorationTool(
+                renderer, photometric_estimator
+            ),
         }
         self.session = RestorationSession(
             renderer=renderer,

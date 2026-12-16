@@ -7,6 +7,7 @@ import math
 import numpy as np
 
 from cassiopeia.geom.homography import detect_page_boundary, order_quad
+from pyxis.adapters.photometric import photometric_degradation
 from pyxis.core.degradation import RemainingDegradation
 
 
@@ -34,3 +35,23 @@ class BoundaryDegradationEstimator:
         diagonal = math.hypot(width, height)
         geometry = float(np.mean(np.linalg.norm(quad - frame, axis=1)) / diagonal)
         return RemainingDegradation(geometry=geometry)
+
+
+class PhotometricDegradationEstimator:
+    """Reference-free photometric degradation estimator.
+
+    The photometric component is the sum of illumination unevenness, contrast
+    deficit, paper brightness deficit and paper noise. Content penalty is not
+    an absolute page property; it is computed by the photo tool relative to the
+    page before the candidate is applied.
+    """
+
+    def __init__(self, config=None):
+        self.config = config
+
+    def components(self, page_rgb: np.ndarray) -> dict:
+        return photometric_degradation(page_rgb, config=self.config)
+
+    def estimate(self, page_rgb: np.ndarray) -> RemainingDegradation:
+        parts = self.components(page_rgb)
+        return RemainingDegradation(photometric=float(parts["total"]))
