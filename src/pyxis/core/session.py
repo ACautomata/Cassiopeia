@@ -80,6 +80,43 @@ class RestorationSession:
             steps_used=0,
         )
 
+    def action_reports(self, state: PageState) -> dict:
+        """Public per-action tool reports for the current state without mutating it.
+
+        Used by the greedy baseline and diagnostics: every action stays
+        selectable, and each report exposes only the tool's own public status,
+        reason, degradation before/after and estimated gain.
+        """
+        nop_deg = RemainingDegradation()
+        reports = {
+            RestorationAction.NOP.label: {
+                "status": ActionStatus.NO_OP.value,
+                "reason": "no_op",
+                "degradation_before": nop_deg.as_dict(),
+                "degradation_after": nop_deg.as_dict(),
+                "estimated_gain": 0.0,
+            }
+        }
+        for action in (
+            RestorationAction.FLAT,
+            RestorationAction.CURVED,
+            RestorationAction.CREASE,
+            RestorationAction.PHOTO,
+        ):
+            tool = self.tools.get(action) or UnavailableTool(action)
+            report = tool.apply(state).report
+            gain = float(
+                report.degradation_before.total - report.degradation_after.total
+            )
+            reports[action.label] = {
+                "status": report.status.value,
+                "reason": report.reason,
+                "degradation_before": report.degradation_before.as_dict(),
+                "degradation_after": report.degradation_after.as_dict(),
+                "estimated_gain": gain,
+            }
+        return reports
+
     def step(self, state: PageState, action) -> StepOutcome:
         action = RestorationAction.from_value(action)
         if action is RestorationAction.NOP:
