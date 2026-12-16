@@ -196,7 +196,7 @@ def test_ruling_arc_length_is_preserved_measured_from_truth_field(tmp_path, run_
     import pymupdf
 
     from cassiopeia.config import load_config
-    from cassiopeia.geom.unroll import unroll_cylinder
+    from cassiopeia.geom.unroll import CylinderUnroller
     from cassiopeia.pdf_io import extract_page_raster
 
     config = load_config()
@@ -208,7 +208,7 @@ def test_ruling_arc_length_is_preserved_measured_from_truth_field(tmp_path, run_
         for page_index, truth_page in enumerate(truth["pages"]):
             page = doc[page_index]
             raster = extract_page_raster(doc, page, config["pdf"])
-            result = unroll_cylinder(raster.rgb, config)
+            result = CylinderUnroller(config).unroll(raster.rgb)
             assert result is not None
             field = truth_page["deformation_field"]
             gu = np.asarray(field["grid_u"], dtype=float)
@@ -263,7 +263,7 @@ def test_unroll_performs_exactly_one_remap(tmp_path, run_cli):
 
         unroll_mod.cv2.remap = counted_remap
         try:
-            result = unroll_mod.unroll_cylinder(raster.rgb, config)
+            result = unroll_mod.CylinderUnroller(config).unroll(raster.rgb)
         finally:
             unroll_mod.cv2.remap = real_remap
         assert result is not None

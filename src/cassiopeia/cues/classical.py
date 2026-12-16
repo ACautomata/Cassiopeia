@@ -30,7 +30,7 @@ import cv2
 import numpy as np
 
 from cassiopeia.cues.base import CueBackend, CueResult
-from cassiopeia.geom.utils import dark_canvas_config
+from cassiopeia.geom.utils import DarkCanvasThresholds
 
 _DEFAULTS = {
     "min_text_lines": 3,
@@ -103,7 +103,7 @@ def _page_boundary(bgr, cue_cfg, dark_cfg=None):
     """
     height, width = bgr.shape[:2]
     if dark_cfg is None:
-        dark_cfg = dark_canvas_config(None)
+        dark_cfg = DarkCanvasThresholds.from_config(None)
     border = np.concatenate(
         [bgr[0], bgr[-1], bgr[:, 0], bgr[:, -1]], axis=0
     ).astype(np.float32)
@@ -407,7 +407,7 @@ class ClassicalBackend(CueBackend):
         height, width = bgr.shape[:2]
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
 
-        dark_cfg = dark_canvas_config(cfg)
+        dark_cfg = DarkCanvasThresholds.from_config(cfg)
         mask, page_area, boundary_found, quad, quad_res, rectang = _page_boundary(
             bgr, cue_cfg, dark_cfg
         )

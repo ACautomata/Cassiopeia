@@ -50,8 +50,8 @@ import cv2
 import numpy as np
 
 from cassiopeia.geom.models import GeneralModel, build_general_model, model_cfg
-from cassiopeia.geom.unroll import interpolation_flag
-from cassiopeia.geom.utils import as_rgb, dark_canvas_config
+from cassiopeia.geom.unroll import UnrollInterpolation
+from cassiopeia.geom.utils import DarkCanvasThresholds, RgbImage
 
 _CREASE_DEFAULTS = {
     "ridge_smooth_sigma": 1.0,
@@ -99,7 +99,7 @@ def _page_mask(rgb: np.ndarray, cfg: dict) -> tuple[np.ndarray, bool]:
         [rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]], axis=0
     ).astype(np.float32)
     bg = np.median(border, axis=0)
-    dark_cfg = dark_canvas_config(cfg)
+    dark_cfg = DarkCanvasThresholds.from_config(cfg)
     bg_tol = float(dark_cfg["dark_canvas_background_tolerance"])
     near_bg = (
         np.abs(border - bg[None, :]).max(axis=1) < bg_tol
@@ -208,7 +208,7 @@ def detect_ridge(image, cfg=None) -> dict | None:
     ``None`` when no candidate line exists.
     """
     ccfg = crease_cfg(cfg)
-    rgb = as_rgb(image)
+    rgb = RgbImage.coerce(image)
     height, width = rgb.shape[:2]
     if height < 16 or width < 16:
         return None
@@ -558,7 +558,7 @@ def curvature_sign_change(
 def detect_crease_evidence(image, cues, cfg=None) -> dict:
     """Run both crease evidences on one page and return a JSON-safe dict."""
     ccfg = crease_cfg(cfg)
-    rgb = as_rgb(image)
+    rgb = RgbImage.coerce(image)
     mask, _ = _page_mask(rgb, cfg)
     ys, _ = np.nonzero(mask)
     if len(ys):
@@ -686,7 +686,7 @@ def render_block(
         np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
         map_x,
         map_y,
-        interpolation=interpolation_flag(config),
+        interpolation=UnrollInterpolation.flag(config),
         borderMode=cv2.BORDER_REPLICATE,
     )
 
@@ -706,7 +706,7 @@ def rectify_crease_blocks(
     split at the crease's arc-length coordinate ``u_split``.
     """
     ccfg = crease_cfg(config)
-    rgb = as_rgb(image)
+    rgb = RgbImage.coerce(image)
     width_out = int(model.width_out)
     height_out = int(model.height_out)
     min_width = float(ccfg["splitting_min_width_fraction"]) * width_out

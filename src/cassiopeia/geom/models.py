@@ -12,7 +12,7 @@ Candidate models
 ----------------
 ``cylinder``
     The T5 circular-cylinder perspective model
-    (:func:`cassiopeia.geom.unroll.fit_cylinder_model`).  Its normalized fit
+    (:meth:`cassiopeia.geom.unroll.CylinderModelFitter.fit`).  Its normalized fit
     residual against the measured boundary height profile is the candidate
     residual.
 ``cone``
@@ -59,17 +59,17 @@ from scipy.interpolate import CubicSpline
 from scipy.optimize import brentq, least_squares
 
 from cassiopeia.geom.unroll import (
+    BoundaryCurveExtractor,
     BoundaryCurves,
     CylinderModel,
+    CylinderModelFitter,
+    GeometrySettings,
+    UnrollInterpolation,
     UnrollMapping,
     UnrollResult,
-    extract_boundary_curves,
-    fit_cylinder_model,
-    geometry_cfg,
-    interpolation_flag,
 )
 
-from cassiopeia.geom.utils import as_rgb
+from cassiopeia.geom.utils import RgbImage
 
 MODEL_NAMES = ("cylinder", "cone", "general_developable")
 
@@ -107,7 +107,7 @@ _CONE_STARTS = (
 
 
 def model_cfg(config) -> dict:
-    merged = dict(geometry_cfg(config))
+    merged = dict(GeometrySettings.from_config(config))
     if isinstance(config, dict):
         section = config.get("geometry")
         if isinstance(section, dict):
@@ -142,7 +142,7 @@ def extract_page_contour_points(
     no dark canvas border / no large page component.
     """
     cfg = model_cfg(config)
-    rgb = as_rgb(image)
+    rgb = RgbImage.coerce(image)
     height, width = rgb.shape[:2]
     if height < 16 or width < 16:
         return None
@@ -376,7 +376,7 @@ def fit_cone_model(
     """
     cfg = model_cfg(config)
     fallback = float(cfg["model_infeasible_residual"])
-    rgb = as_rgb(image)
+    rgb = RgbImage.coerce(image)
     height_img, width_img = rgb.shape[:2]
     width = int(width_out if width_out is not None else width_img)
     height = int(height_out if height_out is not None else height_img)
@@ -480,7 +480,7 @@ def _render_cone(rgb, model: ConeModel, config) -> ConeUnrollResult:
         np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
         map_x,
         map_y,
-        interpolation=interpolation_flag(config),
+        interpolation=UnrollInterpolation.flag(config),
         borderMode=cv2.BORDER_REPLICATE,
     )
     return ConeUnrollResult(
@@ -500,7 +500,7 @@ def unroll_cone(
     height_out: int | None = None,
 ) -> ConeUnrollResult | None:
     """Unroll a cone page with the fitted polar model (one ``cv2.remap``)."""
-    rgb = as_rgb(image)
+    rgb = RgbImage.coerce(image)
     if width_out is None:
         width_out = rgb.shape[1]
     if height_out is None:
@@ -749,7 +749,7 @@ def _render_general(
         np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
         map_x,
         map_y,
-        interpolation=interpolation_flag(config),
+        interpolation=UnrollInterpolation.flag(config),
         borderMode=cv2.BORDER_REPLICATE,
     )
     return GeneralUnrollResult(
@@ -771,13 +771,13 @@ def unroll_general(
     height_out: int | None = None,
 ) -> GeneralUnrollResult | None:
     """Unroll a general-developable page (one ``cv2.remap``)."""
-    rgb = as_rgb(image)
+    rgb = RgbImage.coerce(image)
     if width_out is None:
         width_out = rgb.shape[1]
     if height_out is None:
         height_out = rgb.shape[0]
     if curves is None:
-        curves = extract_boundary_curves(rgb, config)
+        curves = BoundaryCurveExtractor(config).extract(rgb)
     if curves is None:
         return None
     if model is None:
@@ -858,7 +858,7 @@ def _render_cylinder(
         np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
         map_x,
         map_y,
-        interpolation=interpolation_flag(config),
+        interpolation=UnrollInterpolation.flag(config),
         borderMode=cv2.BORDER_REPLICATE,
     )
     return UnrollResult(
@@ -882,7 +882,7 @@ def evaluate_surface_models(
     """Fit/evaluate all three candidate surface models and their residuals."""
     cfg = model_cfg(config)
     fallback = float(cfg["model_infeasible_residual"])
-    rgb = as_rgb(image)
+    rgb = RgbImage.coerce(image)
     if width_out is None:
         width_out = rgb.shape[1]
     if height_out is None:
@@ -890,12 +890,12 @@ def evaluate_surface_models(
     width_out = int(width_out)
     height_out = int(height_out)
     if curves is None:
-        curves = extract_boundary_curves(rgb, config)
+        curves = BoundaryCurveExtractor(config).extract(rgb)
 
     cylinder_model = None
     cylinder_residual = fallback
     if curves is not None:
-        cylinder_model = fit_cylinder_model(curves, width_out, height_out, config)
+        cylinder_model = CylinderModelFitter(config).fit(curves, width_out, height_out)
         if cylinder_model is not None:
             cylinder_residual = _finite_residual(
                 cylinder_model.fit_rms_normalized, fallback
@@ -1013,7 +1013,7 @@ def render_surface_model(
     """
     if model_name not in MODEL_NAMES:
         return None
-    rgb = as_rgb(image)
+    rgb = RgbImage.coerce(image)
     models = evaluation.models()
     model = models.get(model_name)
     if model is None:

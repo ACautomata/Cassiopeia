@@ -18,9 +18,9 @@ from cassiopeia.cues import (
     score_quality,
 )
 from cassiopeia.geom import (
-    detect_page_boundary,
-    measure_page_rectangularity,
-    rectify_flat,
+    FlatRectifier,
+    PageBoundaryDetector,
+    PageRectangularityMeasurer,
 )
 from cassiopeia.geom.crease import (
     build_crease_model,
@@ -37,8 +37,8 @@ from cassiopeia.geom.models import (
     render_surface_model,
 )
 from cassiopeia.geom.unroll import (
-    compute_truth_deviation,
-    extract_boundary_curves,
+    BoundaryCurveExtractor,
+    TruthDeviationEvaluator,
 )
 from cassiopeia.logging_jsonl import write_jsonl
 from cassiopeia.synth import read_truth
@@ -100,7 +100,7 @@ def _apply_flat_geometry(rgb, config):
     Returns ``(output_rgb, record_fields)``.  When no page boundary is found the
     original pixels pass through unchanged and ``boundary_not_found`` is flagged.
     """
-    boundary = detect_page_boundary(rgb, config)
+    boundary = PageBoundaryDetector(config).detect(rgb)
     if not boundary.found:
         fields = {
             "flags": ["boundary_not_found"],
@@ -120,7 +120,7 @@ def _apply_flat_geometry(rgb, config):
                 boundary.residual
             )
         return rgb, fields
-    result = rectify_flat(rgb, boundary, config)
+    result = FlatRectifier(config).rectify(rgb, boundary)
     residual = float(boundary.residual)
     rectangularity = float(result.rectangularity)
     fields = {
@@ -152,7 +152,7 @@ _SURFACE_METHODS = {
 
 def _truth_and_isometric_dev(result, truth_page, fallback_residual):
     """Return (truth_deviation_or_None, isometric_deviation)."""
-    truth_dev = compute_truth_deviation(result, truth_page) if truth_page else None
+    truth_dev = TruthDeviationEvaluator.evaluate(result, truth_page) if truth_page else None
     if truth_dev is not None:
         return truth_dev, float(truth_dev["normalized"])
     return None, float(fallback_residual)
@@ -439,12 +439,11 @@ def _rectify_block_by_class(
     cls_name = block_cls.deformation_class
     boundary_found = bool(block_features.get("boundary_found"))
     if cls_name == "flat":
-        boundary = detect_page_boundary(block_rgb, config)
+        boundary = PageBoundaryDetector(config).detect(block_rgb)
         if boundary.found:
-            flat_result = rectify_flat(
+            flat_result = FlatRectifier(config).rectify(
                 block_rgb,
                 boundary,
-                config,
                 out_size=(int(width_block), int(height_out)),
             )
             return {
@@ -612,7 +611,7 @@ def _apply_crease_geometry(
     for spec in block_defs:
         block_rgb = spec["rgb"]
         block_cues, _ = _extract_cues(backend, block_rgb, config)
-        block_curves = extract_boundary_curves(block_rgb, config)
+        block_curves = BoundaryCurveExtractor(config).extract(block_rgb)
         if spec["side"] == "left":
             left_curves = block_curves
         block_features = build_features(
@@ -725,7 +724,7 @@ def _apply_crease_geometry(
     if curves.background_rgb is not None:
         try:
             boundary_rect = float(
-                measure_page_rectangularity(output_rgb, curves.background_rgb, config)
+                PageRectangularityMeasurer(config).measure(output_rgb, curves.background_rgb)
             )
         except Exception:
             boundary_rect = None
@@ -1020,7 +1019,7 @@ def process_page(
 
     # T7 rule-based classifier: pure function of the extracted input cues and
     # boundary height-sag signal; drives the geometry dispatch below.
-    curves = extract_boundary_curves(raster.rgb, config)
+    curves = BoundaryCurveExtractor(config).extract(raster.rgb)
     # T8 dual-evidence crease detection (ridge line + curvature sign change),
     # computed once per page and recorded in the classifier features/stages.
     crease_evidence = detect_crease_evidence(
