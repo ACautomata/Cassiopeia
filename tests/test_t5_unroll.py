@@ -73,9 +73,9 @@ def _decode_source_png(truth_page):
 
 
 def _isometric_tolerance():
-    from cassiopeia.config import load_config
+    from cassiopeia.config import ConfigLoader
 
-    return float(load_config()["geometry"]["isometric_tolerance"])
+    return float(ConfigLoader.load()["geometry"]["isometric_tolerance"])
 
 
 def test_cylinder_pages_unrolled_isometrically_within_tolerance(tmp_path, run_cli):
@@ -195,11 +195,11 @@ def test_ruling_arc_length_is_preserved_measured_from_truth_field(tmp_path, run_
     """Isometricity along rulings: source vertical grid steps map to equal arc length."""
     import pymupdf
 
-    from cassiopeia.config import load_config
+    from cassiopeia.config import ConfigLoader
     from cassiopeia.geom.unroll import CylinderUnroller
-    from cassiopeia.pdf_io import extract_page_raster
+    from cassiopeia.pdf_io import PageRasterExtractor
 
-    config = load_config()
+    config = ConfigLoader.load()
     tol = _isometric_tolerance()
     pdf, truth_path = _synth(run_cli, tmp_path, "cylinder", 3, seed=5, name="arc")
     truth = json.loads(truth_path.read_text(encoding="utf-8"))
@@ -207,7 +207,7 @@ def test_ruling_arc_length_is_preserved_measured_from_truth_field(tmp_path, run_
     try:
         for page_index, truth_page in enumerate(truth["pages"]):
             page = doc[page_index]
-            raster = extract_page_raster(doc, page, config["pdf"])
+            raster = PageRasterExtractor.extract(doc, page, config["pdf"])
             result = CylinderUnroller(config).unroll(raster.rgb)
             assert result is not None
             field = truth_page["deformation_field"]
@@ -245,15 +245,15 @@ def test_unroll_performs_exactly_one_remap(tmp_path, run_cli):
     """The unroller resamples the source raster exactly once (single interpolation)."""
     import pymupdf
 
-    from cassiopeia.config import load_config
+    from cassiopeia.config import ConfigLoader
     from cassiopeia.geom import unroll as unroll_mod
-    from cassiopeia.pdf_io import extract_page_raster
+    from cassiopeia.pdf_io import PageRasterExtractor
 
-    config = load_config()
+    config = ConfigLoader.load()
     pdf, _ = _synth(run_cli, tmp_path, "cylinder", 2, seed=6, name="one_remap")
     doc = pymupdf.open(str(pdf))
     try:
-        raster = extract_page_raster(doc, doc[0], config["pdf"])
+        raster = PageRasterExtractor.extract(doc, doc[0], config["pdf"])
         calls = {"n": 0}
         real_remap = unroll_mod.cv2.remap
 

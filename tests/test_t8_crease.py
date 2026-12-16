@@ -11,8 +11,8 @@ import numpy as np
 import pymupdf
 import pytest
 
-from cassiopeia.classify import classify
-from cassiopeia.config import DEFAULT_CONFIG, load_config
+from cassiopeia.classify import DeformationClassifier
+from cassiopeia.config import DEFAULT_CONFIG, ConfigLoader
 from cassiopeia.synth import SynthPageGenerator
 from pdf_helpers import add_raster_page, read_log, save_pdf
 
@@ -94,7 +94,7 @@ def _truth_crease_x(truth_page):
 def test_crease_pages_split_recurse_rectify_and_stitch(tmp_path, run_cli):
     """4 seeds x 5 pages: dual evidence, split blocks, rectification, location."""
 
-    config = load_config()
+    config = ConfigLoader.load()
     crease_cfg = config["crease"]
     line_tol = float(crease_cfg["crease_line_tolerance_px"])
     dev_tol = float(crease_cfg["truth_deviation_tolerance"])
@@ -257,7 +257,7 @@ def test_shading_only_dark_band_is_not_creased(tmp_path, run_cli):
 def test_single_crease_evidence_is_insufficient():
     """Classifier dual-evidence rule: ridge-only and sign-change-only reject."""
 
-    cfg = load_config()
+    cfg = ConfigLoader.load()
     base = {
         "boundary_quad_residual": 0.0008,
         "boundary_rectangularity": 0.99,
@@ -288,20 +288,20 @@ def test_single_crease_evidence_is_insufficient():
     )
     ridge_only = dict(curved)
     ridge_only["ridge_present"] = True
-    assert classify(ridge_only, cfg).deformation_class != "creased"
+    assert DeformationClassifier.classify(ridge_only, cfg).deformation_class != "creased"
 
     sign_only = dict(curved)
     sign_only["curvature_sign_change"] = True
-    assert classify(sign_only, cfg).deformation_class != "creased"
+    assert DeformationClassifier.classify(sign_only, cfg).deformation_class != "creased"
 
     kink_only = dict(curved)
     kink_only["boundary_kink_residual"] = 0.08
-    assert classify(kink_only, cfg).deformation_class != "creased"
+    assert DeformationClassifier.classify(kink_only, cfg).deformation_class != "creased"
 
     both = dict(curved)
     both["ridge_present"] = True
     both["curvature_sign_change"] = True
-    creased = classify(both, cfg)
+    creased = DeformationClassifier.classify(both, cfg)
     assert creased.deformation_class == "creased"
     assert creased.crease_candidate is True
 
@@ -309,7 +309,7 @@ def test_single_crease_evidence_is_insufficient():
 def test_mixed_pdf_one_to_one_with_crease_handled(tmp_path, run_cli):
     """Mixed-family PDF: 1:1 output pages, creased pages split and stitched."""
 
-    tol = float(load_config()["crease"]["truth_deviation_tolerance"])
+    tol = float(ConfigLoader.load()["crease"]["truth_deviation_tolerance"])
     pdf, truth_path = _synth(
         run_cli, tmp_path, "all", 6, 3, name="mixed_t8"
     )
@@ -350,4 +350,4 @@ def test_crease_config_defaults_and_parity():
         "truth_deviation_tolerance",
     ):
         assert key in DEFAULT_CONFIG["crease"], key
-    assert load_config(str(REPO_ROOT / "config" / "default.toml")) == DEFAULT_CONFIG
+    assert ConfigLoader.load(str(REPO_ROOT / "config" / "default.toml")) == DEFAULT_CONFIG

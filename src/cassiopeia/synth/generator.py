@@ -12,7 +12,7 @@ import numpy as np
 import pymupdf
 from PIL import Image
 
-from cassiopeia.pdf_io import write_image_page
+from cassiopeia.pdf_io import PdfPageWriter
 from cassiopeia.synth.deform import (
     CANVAS_DPI,
     FAMILIES,
@@ -198,7 +198,7 @@ class SynthPdfWriter:
         doc = pymupdf.open()
         try:
             for spec in specs:
-                write_image_page(
+                PdfPageWriter.write_image_page(
                     doc, spec.image_rgb, spec.media_box_pt[2], spec.media_box_pt[3]
                 )
             doc.save(str(out_pdf), no_new_id=True, reproducible=True)

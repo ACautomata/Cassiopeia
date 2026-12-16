@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
-from cassiopeia.classify import build_features, classify
+from cassiopeia.classify import ClassifierFeatureBuilder, DeformationClassifier
 from cassiopeia.cues import (
     CueBackendRegistry,
     CueFeatureView,
@@ -39,15 +39,10 @@ from cassiopeia.geom.unroll import (
     BoundaryCurveExtractor,
     TruthDeviationEvaluator,
 )
-from cassiopeia.logging_jsonl import write_jsonl
+from cassiopeia.logging_jsonl import JsonlLogWriter
 from cassiopeia.synth import TruthSidecar
-from cassiopeia.pdf_io import (
-    extract_page_raster,
-    passthrough_page,
-    write_image_page,
-    write_photometric_page,
-)
-from cassiopeia.photo import process_photometric
+from cassiopeia.pdf_io import PageRasterExtractor, PdfPageWriter
+from cassiopeia.photo import PhotometricProcessor
 
 
 def _output_page_size(page, page_size):
@@ -615,10 +610,10 @@ def _apply_crease_geometry(
         block_curves = BoundaryCurveExtractor(config).extract(block_rgb)
         if spec["side"] == "left":
             left_curves = block_curves
-        block_features = build_features(
+        block_features = ClassifierFeatureBuilder.build(
             block_cues, block_curves, block_cfg, crease_evidence=None
         )
-        block_cls = classify(block_features, block_cfg)
+        block_cls = DeformationClassifier.classify(block_features, block_cfg)
         rectified = _rectify_block_by_class(
             spec["side"],
             block_rgb,
@@ -984,16 +979,16 @@ def process_page(
     record = _new_record(page_index)
     page = in_doc[page_index]
     try:
-        raster = extract_page_raster(in_doc, page, config["pdf"])
+        raster = PageRasterExtractor.extract(in_doc, page, config["pdf"])
         has_text = bool(page.get_text().strip()) if raster is not None else False
     except Exception as exc:
-        passthrough_page(out_doc, in_doc, page_index, page_size)
+        PdfPageWriter.passthrough_page(out_doc, in_doc, page_index, page_size)
         record["flags"].append("corrupted")
         record["error"] = f"raster extraction failed: {exc}"
         _mark_photometric_skipped(record, "corrupted")
         return record
     if raster is None:
-        passthrough_page(out_doc, in_doc, page_index, page_size)
+        PdfPageWriter.passthrough_page(out_doc, in_doc, page_index, page_size)
         record["flags"].append("vector")
         _mark_photometric_skipped(record, "vector")
         return record
@@ -1026,10 +1021,10 @@ def process_page(
     crease_evidence = CreaseEvidenceDetector(config).detect(
         raster.rgb, before_result[0]
     )
-    features = build_features(
+    features = ClassifierFeatureBuilder.build(
         before_result[0], curves, config, crease_evidence=crease_evidence
     )
-    classification = classify(features, config)
+    classification = DeformationClassifier.classify(features, config)
     record["confidence"] = classification.confidence
     record["stages"]["classify"] = classification.as_log()
     record["stages"]["crease_detection"] = crease_evidence
@@ -1088,21 +1083,21 @@ def process_page(
     # never changes pixel dimensions or page geometry.
     photometric_cfg = config.get("photometric", {})
     if not photometric_cfg.get("enabled", True):
-        write_image_page(out_doc, output_rgb, width_pt, height_pt)
+        PdfPageWriter.write_image_page(out_doc, output_rgb, width_pt, height_pt)
         _mark_photometric_skipped(record, "disabled")
     elif photometric_skip_reason is not None:
         # Pass-through / unfold-skipped pages are emitted verbatim without
         # photometric processing (spec: vector and passthrough pages skipped).
-        write_image_page(out_doc, output_rgb, width_pt, height_pt)
+        PdfPageWriter.write_image_page(out_doc, output_rgb, width_pt, height_pt)
         _mark_photometric_skipped(record, photometric_skip_reason)
     else:
-        photo_result = process_photometric(
+        photo_result = PhotometricProcessor.process(
             output_rgb,
             photometric_cfg,
             demoire=demoire,
             jpeg_quality=jpeg_quality,
         )
-        write_photometric_page(out_doc, photo_result, width_pt, height_pt)
+        PdfPageWriter.write_photometric_page(out_doc, photo_result, width_pt, height_pt)
         record["color_type"] = photo_result.color_type
         record["photometric_flags"] = photo_result.flags
         record["stages"]["photometric"] = photo_result.stats
@@ -1147,5 +1142,5 @@ def rectify_pdf(
     finally:
         out_doc.close()
         in_doc.close()
-    write_jsonl(log_path, records)
+    JsonlLogWriter.write(log_path, records)
     return records

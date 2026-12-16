@@ -76,9 +76,9 @@ def _decode_source_png(truth_page):
 
 
 def _geometry_cfg():
-    from cassiopeia.config import load_config
+    from cassiopeia.config import ConfigLoader
 
-    return load_config()["geometry"]
+    return ConfigLoader.load()["geometry"]
 
 
 def _assert_three_residuals(rec):
@@ -96,9 +96,9 @@ def _assert_three_residuals(rec):
 
 def _run_family(run_cli, tmp_path, family, name):
     """Generate and rectify 3 seeds x 5 pages of one synth family."""
-    from cassiopeia.config import load_config
+    from cassiopeia.config import ConfigLoader
 
-    tol_iso = float(load_config()["geometry"]["isometric_tolerance"])
+    tol_iso = float(ConfigLoader.load()["geometry"]["isometric_tolerance"])
     records = []
     pixel_checks = []
     for seed in SEEDS:
@@ -223,9 +223,9 @@ def test_model_residuals_logged_for_every_curved_page_without_truth(tmp_path, ru
 
 
 def test_force_model_each_surface_model(tmp_path, run_cli):
-    from cassiopeia.config import load_config
+    from cassiopeia.config import ConfigLoader
 
-    tol_iso = float(load_config()["geometry"]["isometric_tolerance"])
+    tol_iso = float(ConfigLoader.load()["geometry"]["isometric_tolerance"])
     cases = (
         ("cylinder", "cylinder"),
         ("cone", "cone"),

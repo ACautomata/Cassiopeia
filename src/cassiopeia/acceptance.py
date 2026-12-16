@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
-from cassiopeia.config import load_config
+from cassiopeia.config import ConfigLoader
 
 REPORT_KIND = "cassiopeia-acceptance-report"
 REPORT_SCHEMA_VERSION = 1
@@ -528,7 +528,7 @@ def build_acceptance_report(
 ):
     """Analyse acceptance artifacts and return the deterministic report dict."""
     if config is None:
-        config = load_config()
+        config = ConfigLoader.load()
     input_pdf = Path(input_pdf)
     output_pdf = Path(output_pdf)
     log_path = Path(log_path)
@@ -1068,7 +1068,7 @@ def run_acceptance(
         log_path,
         truth_path,
         sample_pdf=sample_pdf,
-        config=load_config(),
+        config=ConfigLoader.load(),
     )
     json_path = Path(json_out) if json_out else workdir / "acceptance_report.json"
     markdown_path = (

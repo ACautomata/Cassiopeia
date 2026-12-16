@@ -8,16 +8,16 @@ import tomllib
 from pathlib import Path
 
 from cassiopeia import acceptance
-from cassiopeia.config import load_config
+from cassiopeia.config import ConfigLoader
 from cassiopeia.cues import CueBackendRegistry, UnknownBackendError
-from cassiopeia.pdf_io import parse_page_size
+from cassiopeia.pdf_io import PageSizeSpec
 from cassiopeia.pipeline import rectify_pdf
 from cassiopeia.synth import SynthGenerator
 
 
 def _page_size_arg(value: str):
     try:
-        return parse_page_size(value)
+        return PageSizeSpec.parse(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
@@ -84,7 +84,7 @@ def _run_rectify(args, parser) -> int:
         print(f"cassiopeia rectify: input PDF not found: {args.input}", file=sys.stderr)
         return 2
     try:
-        config = load_config(args.config)
+        config = ConfigLoader.load(args.config)
     except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
         print(f"cassiopeia rectify: cannot load config {args.config!r}: {exc}", file=sys.stderr)
         return 2

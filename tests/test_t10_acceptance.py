@@ -329,14 +329,14 @@ def test_acceptance_report_default_config_passes(tmp_path, run_cli):
 
     # Deterministic analysis for the same artifacts/seed.
     from cassiopeia.acceptance import build_acceptance_report
-    from cassiopeia.config import load_config
+    from cassiopeia.config import ConfigLoader
 
     kwargs = {
         "input_pdf": workdir / "synth.pdf",
         "output_pdf": workdir / "rectified.pdf",
         "log_path": workdir / "log.jsonl",
         "truth_path": workdir / "synth.truth.json",
-        "config": load_config(),
+        "config": ConfigLoader.load(),
     }
     first = build_acceptance_report(**kwargs)
     second = build_acceptance_report(**kwargs)

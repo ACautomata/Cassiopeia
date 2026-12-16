@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from cassiopeia.cli import main as cli_main
-from cassiopeia.config import DEFAULT_CONFIG, load_config
+from cassiopeia.config import DEFAULT_CONFIG, ConfigLoader
 from cassiopeia.cues import ClassicalBackend, CueBackend, CueBackendRegistry
 from cassiopeia.synth import FlatPageRenderer, SynthGenerator, SynthPageGenerator
 from pdf_helpers import read_log
@@ -214,12 +214,12 @@ def test_default_backend_imports_no_deep_learning_modules():
     script = f"""
 import json, sys
 import numpy as np
-from cassiopeia.config import load_config
+from cassiopeia.config import ConfigLoader
 from cassiopeia.cues import CueBackendRegistry
 from cassiopeia.synth import SynthPageGenerator
 spec = SynthPageGenerator().generate("similarity", 1, seed=1)[0]
-backend = CueBackendRegistry.get("classical", load_config())
-res = backend.extract(np.ascontiguousarray(spec.image_rgb[:, :, ::-1]), load_config())
+backend = CueBackendRegistry.get("classical", ConfigLoader.load())
+res = backend.extract(np.ascontiguousarray(spec.image_rgb[:, :, ::-1]), ConfigLoader.load())
 loaded = sorted(m for m in sys.modules if m.split('.')[0] in {forbidden!r})
 print(json.dumps({{"forbidden": loaded, "lines": res.text_line_count}}))
 """
@@ -242,7 +242,7 @@ def test_registered_backend_can_be_selected_by_config(tmp_path):
     SPY_CALLS.clear()
     CueBackendRegistry.register("spy", SpyBackend)
     assert "spy" in CueBackendRegistry.available()
-    cfg = load_config()
+    cfg = ConfigLoader.load()
     cfg["cues"]["backend"] = "spy"
     assert CueBackendRegistry.get(cfg=cfg).name == "spy"
 
@@ -269,7 +269,7 @@ def test_registered_backend_can_be_selected_by_config(tmp_path):
 
 
 def test_default_toml_mirrors_default_config():
-    loaded = load_config(REPO_ROOT / "config" / "default.toml")
+    loaded = ConfigLoader.load(REPO_ROOT / "config" / "default.toml")
     assert loaded == DEFAULT_CONFIG
     assert loaded["cues"]["backend"] == "classical"
 
@@ -294,8 +294,8 @@ def test_cues_package_source_has_no_deep_learning_imports():
 def test_full_frame_rectified_page_has_rectangular_boundary():
     rgb = FlatPageRenderer().render("text", 240, 320, seed=2)
     bgr = np.ascontiguousarray(rgb[:, :, ::-1])
-    result = CueBackendRegistry.get("classical", load_config()).extract(
-        bgr, load_config()
+    result = CueBackendRegistry.get("classical", ConfigLoader.load()).extract(
+        bgr, ConfigLoader.load()
     )
     assert result.boundary_found is True
     assert result.boundary_quad_residual == 0.0

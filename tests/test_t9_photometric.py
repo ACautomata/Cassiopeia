@@ -10,7 +10,7 @@ import numpy as np
 import pymupdf
 import pytest
 
-from cassiopeia.config import DEFAULT_CONFIG, load_config
+from cassiopeia.config import DEFAULT_CONFIG, ConfigLoader
 from cassiopeia.synth import FlatPageRenderer, SynthPageGenerator
 from pdf_helpers import (
     add_raster_page,
@@ -227,7 +227,7 @@ def test_photometric_disabled_config_keeps_pixels_and_skips(tmp_path, run_cli):
 
 def test_default_toml_mirrors_default_config():
     default_toml = Path(__file__).resolve().parents[1] / "config" / "default.toml"
-    loaded = load_config(default_toml)
+    loaded = ConfigLoader.load(default_toml)
     assert loaded == DEFAULT_CONFIG
     assert "photometric" in loaded
     photometric = loaded["photometric"]
