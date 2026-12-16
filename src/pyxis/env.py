@@ -8,6 +8,7 @@ from gymnasium import spaces
 
 from pyxis.adapters.degradation import BoundaryDegradationEstimator
 from pyxis.adapters.render import Cv2PageRenderer
+from pyxis.adapters.tools.crease import CreaseRectificationTool
 from pyxis.adapters.tools.curved import CurvedUnrollTool
 from pyxis.adapters.tools.flat import FlatRectificationTool
 from pyxis.core.actions import NUM_ACTIONS, RestorationAction
@@ -60,6 +61,7 @@ class PyxisEnv:
         tools = {
             RestorationAction.FLAT: FlatRectificationTool(renderer, estimator),
             RestorationAction.CURVED: CurvedUnrollTool(renderer, estimator),
+            RestorationAction.CREASE: CreaseRectificationTool(renderer, estimator),
         }
         self.session = RestorationSession(
             renderer=renderer,
