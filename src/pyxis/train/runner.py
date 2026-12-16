@@ -149,6 +149,7 @@ def _render_report_markdown(report: dict) -> str:
         "## Configuration",
         "",
         f"- reward_mode: `{config['reward_mode']}`",
+        f"- reward_mode_role: `{report['reward_mode_role']}`",
         f"- split: `{config['split']}`",
         f"- seed: `{config['seed']}`",
         f"- max_steps: `{config['max_steps']}`",
@@ -409,6 +410,15 @@ def run_training(config: TrainConfig, *, resume_checkpoint=None) -> dict:
     report = {
         "smoke_run": bool(config.smoke),
         "disclaimer": SMOKE_DISCLAIMER if config.smoke else TRAIN_DISCLAIMER,
+        "reward_mode_role": (
+            "ground_truth" if config.reward_mode == "paired" else "proxy"
+        ),
+        "reward_mode_note": (
+            "Paired terminal reward is reference-based ground truth."
+            if config.reward_mode == "paired"
+            else "Unpaired terminal reward is a proxy estimated without a clean "
+            "reference; it is not true restoration quality."
+        ),
         "config": config.to_dict(),
         "manifest_checksum": manifest_checksum,
         "prepared_splits_checksum": prepared_splits_checksum,
