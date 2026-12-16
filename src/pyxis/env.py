@@ -10,6 +10,7 @@ from pyxis.adapters.degradation import BoundaryDegradationEstimator
 from pyxis.adapters.render import Cv2PageRenderer
 from pyxis.adapters.tools.flat import FlatRectificationTool
 from pyxis.core.actions import NUM_ACTIONS, RestorationAction
+from pyxis.core.data import Split
 from pyxis.core.page import PageState
 from pyxis.core.session import RestorationSession
 
@@ -27,11 +28,28 @@ class PyxisEnv:
     def __init__(
         self,
         *,
-        pages,
+        pages=None,
+        samples=None,
         mode: str = "train",
         max_steps: int = 5,
         preview_size: int = 64,
     ):
+        if (pages is None) == (samples is None):
+            raise ValueError("PyxisEnv requires exactly one of pages or samples")
+        if samples is not None:
+            self.samples = tuple(samples)
+            if not self.samples:
+                raise ValueError("PyxisEnv requires at least one sample")
+            if mode == "train":
+                for sample in self.samples:
+                    if sample.split is Split.TEST or sample.frozen:
+                        raise ValueError(
+                            f"sample {sample.id!r} belongs to the frozen test split "
+                            "and cannot be used for training"
+                        )
+            pages = [sample.image for sample in self.samples]
+        else:
+            self.samples = None
         self.pages = tuple(np.array(page, dtype=np.uint8, copy=True) for page in pages)
         if not self.pages:
             raise ValueError("PyxisEnv requires at least one page")
@@ -72,6 +90,28 @@ class PyxisEnv:
         self.action_space = spaces.Discrete(NUM_ACTIONS)
         self.state: PageState | None = None
 
+    @classmethod
+    def from_prepared(
+        cls,
+        *,
+        manifest,
+        output_dir,
+        split: str = "train",
+        mode: str = "train",
+        max_steps: int = 5,
+        preview_size: int = 64,
+    ) -> "PyxisEnv":
+        """Build an env from a `pyxis prepare` output split."""
+        from pyxis.adapters.datasets import load_prepared_samples
+
+        samples = load_prepared_samples(manifest, output_dir, split)
+        return cls(
+            samples=samples,
+            mode=mode,
+            max_steps=max_steps,
+            preview_size=preview_size,
+        )
+
     def reset(self, *, page_index: int = 0):
         state = self.session.reset(self.pages[page_index])
         self.state = state
@@ -84,6 +124,17 @@ class PyxisEnv:
             "termination_reason": None,
             "final_page": final_page,
         }
+        if self.samples is not None:
+            sample = self.samples[page_index]
+            info.update(
+                {
+                    "sample_id": sample.id,
+                    "sample_kind": sample.kind.value,
+                    "sample_group": sample.group,
+                    "sample_split": sample.split.value,
+                    "sample_frozen": sample.frozen,
+                }
+            )
         return self._observation(state), info
 
     def step(self, action):
