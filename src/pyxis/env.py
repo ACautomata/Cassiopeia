@@ -220,6 +220,16 @@ class PyxisEnv:
             )
         return self._observation(state), info
 
+    def action_reports(self) -> dict:
+        """Public tool reports for every action on the current state.
+
+        Probing does not change the environment state or expose reference
+        pages. Greedy evaluation uses this to choose the largest reported gain.
+        """
+        if self.state is None:
+            raise RuntimeError("call reset() before action_reports()")
+        return self.session.action_reports(self.state)
+
     def step(self, action):
         if self.state is None:
             raise RuntimeError("call reset() before step()")

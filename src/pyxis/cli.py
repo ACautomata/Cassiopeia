@@ -1,4 +1,4 @@
-"""Minimal Pyxis CLI entry point."""
+"""Pyxis CLI entry point."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import argparse
 import sys
 
 from pyxis.adapters.datasets import prepare_dataset
+from pyxis.adapters.evaluation import POLICY_CHOICES, evaluate_dataset
 from pyxis.core.data import DataError
+from pyxis.env import REWARD_MODES
 from pyxis.policies.checkpoint import load_checkpoint
 from pyxis.train.config import DEFAULT_TRAIN_SETTINGS, TrainConfig
 from pyxis.train.runner import run_training
@@ -49,6 +51,42 @@ def build_parser() -> argparse.ArgumentParser:
     prepare.add_argument("--manifest", required=True, help="Data manifest JSON")
     prepare.add_argument("--output", required=True, help="Output directory (outside git)")
 
+    evaluate = subparsers.add_parser(
+        "evaluate",
+        help="Evaluate a baseline or checkpoint policy in inference mode",
+    )
+    evaluate.add_argument("--manifest", required=True, help="Data manifest JSON")
+    evaluate.add_argument(
+        "--prepared", required=True, help="Output directory from `pyxis prepare`"
+    )
+    evaluate.add_argument(
+        "--split", default="test", choices=("train", "val", "test"), help="Split to evaluate"
+    )
+    evaluate.add_argument(
+        "--policy",
+        default="fixed_order",
+        choices=POLICY_CHOICES,
+        help="Policy to evaluate (checkpoint loads --checkpoint)",
+    )
+    evaluate.add_argument("--checkpoint", default=None, help="Policy checkpoint path")
+    evaluate.add_argument(
+        "--reward-mode",
+        default="unpaired",
+        choices=REWARD_MODES,
+        help="Terminal reward mode",
+    )
+    evaluate.add_argument("--max-steps", type=int, default=5, help="Maximum rollout steps")
+    evaluate.add_argument(
+        "--step-cost", type=float, default=0.0, help="Cost charged per action"
+    )
+    evaluate.add_argument("--seed", type=int, default=0, help="Random seed")
+    evaluate.add_argument(
+        "--preview-size", type=int, default=64, help="Policy observation preview size"
+    )
+    evaluate.add_argument(
+        "--output", required=True, help="Output directory for JSON/Markdown reports (outside git)"
+    )
+
     train = subparsers.add_parser(
         "train", help="Run the CleanRL-style PPO training loop"
     )
@@ -58,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument(
         "--reward-mode",
         dest="reward_mode",
-        choices=("paired", "unpaired"),
+        choices=REWARD_MODES,
         default=None,
         help="Terminal reward mode",
     )
@@ -109,6 +147,27 @@ def _run_prepare(args) -> int:
     return 0
 
 
+def _run_evaluate(args) -> int:
+    try:
+        evaluate_dataset(
+            manifest=args.manifest,
+            prepared=args.prepared,
+            split=args.split,
+            policy=args.policy,
+            checkpoint=args.checkpoint,
+            reward_mode=args.reward_mode,
+            max_steps=args.max_steps,
+            step_cost=args.step_cost,
+            seed=args.seed,
+            preview_size=args.preview_size,
+            output=args.output,
+        )
+    except (DataError, ValueError) as exc:
+        print(f"pyxis evaluate: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _run_train(args) -> int:
     try:
         base: dict = {}
@@ -136,6 +195,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "prepare":
         return _run_prepare(args)
+    if args.command == "evaluate":
+        return _run_evaluate(args)
     if args.command == "train":
         return _run_train(args)
     parser.error(f"unknown command {args.command!r}")
