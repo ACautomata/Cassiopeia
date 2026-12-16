@@ -131,7 +131,7 @@ def build_features(
     ``ridge_strength``, ``ridge_contrast``, ``ridge_support``, ``ridge_x``,
     ``curvature_sign_change``, ``curvature_left``, ``curvature_right`` and
     their signs).  ``crease_evidence`` is the dict returned by
-    :func:`cassiopeia.geom.crease.detect_crease_evidence`; without it the
+    :meth:`cassiopeia.geom.crease.CreaseEvidenceDetector.detect`; without it the
     crease features default to "no evidence".
     """
     features = dict(features_from_cues(cues, cfg))

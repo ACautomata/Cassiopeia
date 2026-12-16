@@ -23,18 +23,17 @@ from cassiopeia.geom import (
     PageRectangularityMeasurer,
 )
 from cassiopeia.geom.crease import (
-    build_crease_model,
-    crease_cfg,
-    crease_split_u,
-    detect_crease_evidence,
-    render_block,
+    CreaseBlockRectifier,
+    CreaseEvidenceDetector,
+    CreaseModelBuilder,
+    CreaseSettings,
 )
 from cassiopeia.geom.models import (
     GeneralUnrollResult,
-    choose_surface_model,
-    evaluate_surface_models,
-    model_tolerance,
-    render_surface_model,
+    SurfaceModelEvaluator,
+    SurfaceModelRenderer,
+    SurfaceModelSelector,
+    SurfaceModelSettings,
 )
 from cassiopeia.geom.unroll import (
     BoundaryCurveExtractor,
@@ -177,19 +176,22 @@ def _apply_curved_geometry(
         "boundary_quad_residual": None,
         "boundary_rectangularity": None,
     }
-    evaluation = evaluate_surface_models(
+    evaluation = SurfaceModelEvaluator(config).evaluate(
         rgb,
-        config=config,
         cues=cues_before,
         curves=curves,
     )
-    selection = choose_surface_model(evaluation, config, force_model=force_model)
+    selection = SurfaceModelSelector(config).choose(
+        evaluation, force_model=force_model
+    )
     residuals = dict(selection.residuals)
     base["model_residuals"] = residuals
     base["surface_model"] = selection.model_name
     tolerance = None
     if selection.model_name is not None:
-        tolerance = float(model_tolerance(config, selection.model_name))
+        tolerance = float(
+            SurfaceModelSettings.tolerance(config, selection.model_name)
+        )
     selection_info = {
         "model": selection.model_name,
         "forced_model": bool(selection.forced),
@@ -218,8 +220,8 @@ def _apply_curved_geometry(
         base["stages"] = {"geometry": geom}
         return rgb, base
 
-    result = render_surface_model(
-        rgb, config, curves, evaluation, selection.model_name
+    result = SurfaceModelRenderer(config).render(
+        rgb, curves, evaluation, selection.model_name
     )
     if result is None:
         return None
@@ -311,7 +313,7 @@ def _block_classifier_config(config):
     flat tolerances to the configured ``block_curvature_min`` scale.  The
     caller's config is not mutated.
     """
-    ccfg = crease_cfg(config)
+    ccfg = CreaseSettings.from_config(config)
     block_cfg = copy.deepcopy(config) if isinstance(config, dict) else {}
     clf = dict(block_cfg.get("classifier") or {})
     curv_min = float(ccfg["block_curvature_min"])
@@ -464,21 +466,19 @@ def _rectify_block_by_class(
     elif cls_name in ("smoothly_curved", "creased") or (
         cls_name == "unclassified" and boundary_found
     ):
-        evaluation = evaluate_surface_models(
+        evaluation = SurfaceModelEvaluator(config).evaluate(
             block_rgb,
-            config=config,
             cues=block_cues,
             curves=block_curves,
             width_out=int(width_block),
             height_out=int(height_out),
             center_x=crease_x,
         )
-        selection = choose_surface_model(evaluation, config)
+        selection = SurfaceModelSelector(config).choose(evaluation)
         rendered = None
         if selection.model_name is not None:
-            rendered = render_surface_model(
+            rendered = SurfaceModelRenderer(config).render(
                 block_rgb,
-                config,
                 evaluation.curves,
                 evaluation,
                 selection.model_name,
@@ -500,7 +500,9 @@ def _rectify_block_by_class(
                 "boundary_rectangularity": None,
             }
     # Fallback: render the block columns from the full-page general crease model.
-    image = render_block(rgb, full_model, col_start, col_end, x_range, config)
+    image = CreaseBlockRectifier(config).render_block(
+        rgb, full_model, col_start, col_end, x_range
+    )
     return {
         "image": image,
         "mapping": _FullModelBlockMapping(
@@ -542,7 +544,7 @@ def _apply_crease_geometry(
         return None
     height_img, width_img = rgb.shape[:2]
     x0_page, y0_page, x1_page, y1_page = _page_extent(curves, rgb)
-    ccfg = crease_cfg(config)
+    ccfg = CreaseSettings.from_config(config)
     if crease_x <= x0_page or crease_x >= x1_page:
         return None
     area_total = max((x1_page - x0_page) * (y1_page - y0_page), 1e-9)
@@ -554,18 +556,17 @@ def _apply_crease_geometry(
 
     # Recover the vertical-ruling cross-section and split the flat arc length
     # at the crease column to size the two output blocks.
-    model, model_residual = build_crease_model(
+    model, model_residual = CreaseModelBuilder(config).build(
         curves,
         int(width_img),
         int(height_img),
         int(width_img),
         cues=cues_before,
-        config=config,
         center_x=crease_x,
     )
     if model is None:
         return None
-    u_split = crease_split_u(model, crease_x)
+    u_split = CreaseBlockRectifier(config).split_u(model, crease_x)
     if u_split is None:
         return None
     width_out = int(model.width_out)
@@ -1022,8 +1023,8 @@ def process_page(
     curves = BoundaryCurveExtractor(config).extract(raster.rgb)
     # T8 dual-evidence crease detection (ridge line + curvature sign change),
     # computed once per page and recorded in the classifier features/stages.
-    crease_evidence = detect_crease_evidence(
-        raster.rgb, before_result[0], config
+    crease_evidence = CreaseEvidenceDetector(config).detect(
+        raster.rgb, before_result[0]
     )
     features = build_features(
         before_result[0], curves, config, crease_evidence=crease_evidence

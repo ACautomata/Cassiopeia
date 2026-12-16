@@ -73,7 +73,7 @@ from cassiopeia.geom.utils import RgbImage
 
 MODEL_NAMES = ("cylinder", "cone", "general_developable")
 
-_MODEL_DEFAULTS = {
+MODEL_DEFAULTS = {
     # Selection tolerances on normalized model residuals (appended after T5
     # geometry keys so parallel geometry tickets merge cleanly).
     "model_tolerance": 0.002,
@@ -97,7 +97,7 @@ _MODEL_DEFAULTS = {
 # apex_y frac, sin_alpha).  The synth cone apex sits below the page centre and
 # sin(alpha) is in a moderate range; a small grid removes local minima without
 # relying on per-page truth.
-_CONE_STARTS = (
+CONE_STARTS = (
     (0.35, 0.80, 0.70),
     (0.65, 0.80, 0.70),
     (0.35, 0.95, 0.75),
@@ -106,143 +106,149 @@ _CONE_STARTS = (
 )
 
 
-def model_cfg(config) -> dict:
-    merged = dict(GeometrySettings.from_config(config))
-    if isinstance(config, dict):
-        section = config.get("geometry")
-        if isinstance(section, dict):
-            merged.update(section)
-    for key, value in _MODEL_DEFAULTS.items():
-        merged.setdefault(key, value)
-    return merged
+class SurfaceModelSettings:
+    """Merged ``[geometry]`` configuration with built-in surface-model defaults."""
 
+    @classmethod
+    def from_config(cls, config) -> dict:
+        merged = dict(GeometrySettings.from_config(config))
+        if isinstance(config, dict):
+            section = config.get("geometry")
+            if isinstance(section, dict):
+                merged.update(section)
+        for key, value in MODEL_DEFAULTS.items():
+            merged.setdefault(key, value)
+        return merged
 
-def _finite_residual(value, fallback: float) -> float:
-    try:
-        val = float(value)
-    except (TypeError, ValueError):
-        return float(fallback)
-    if not math.isfinite(val) or val < 0.0:
-        return float(fallback)
-    return val
+    @classmethod
+    def tolerance(cls, config, model_name: str) -> float:
+        """Tolerance on the normalized residual for ``model_name``."""
+        cfg = cls.from_config(config)
+        key = f"model_tolerance_{model_name}"
+        if key in cfg and cfg[key] is not None:
+            return float(cfg[key])
+        return float(cfg["model_tolerance"])
 
-
-# ---------------------------------------------------------------------------
-# Shared helpers
-# ---------------------------------------------------------------------------
-
-
-def extract_page_contour_points(
-    image, config=None, n_points: int = 160
-) -> np.ndarray | None:
-    """Sample the page boundary contour (continuous pixel coordinates).
-
-    Returns an ``(N, 2)`` float array of points uniformly sampled around the
-    outer contour of the page on a dark canvas, or ``None`` when the image has
-    no dark canvas border / no large page component.
-    """
-    cfg = model_cfg(config)
-    rgb = RgbImage.coerce(image)
-    height, width = rgb.shape[:2]
-    if height < 16 or width < 16:
-        return None
-    border = np.concatenate(
-        [rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]], axis=0
-    ).astype(np.float32)
-    bg = np.median(border, axis=0)
-    near_bg = (
-        np.abs(border - bg[None, :]).max(axis=1)
-        < float(cfg["dark_canvas_background_tolerance"])
-    ).mean()
-    if not (
-        float(bg.mean()) < float(cfg["dark_canvas_max_mean"])
-        and float(near_bg) > float(cfg["dark_canvas_border_uniformity_min"])
-    ):
-        return None
-    diff = np.abs(rgb.astype(np.int16) - bg[None, None, :].astype(np.int16)).max(axis=2)
-    foreground = (diff > float(cfg["boundary_background_diff"])).astype(np.uint8) * 255
-    foreground = cv2.morphologyEx(
-        foreground, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8)
-    )
-    contours, _ = cv2.findContours(foreground, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    if not contours:
-        return None
-    contour = max(contours, key=cv2.contourArea)
-    if float(cv2.contourArea(contour)) < float(
-        cfg["boundary_min_area_fraction"]
-    ) * width * height:
-        return None
-    pts = contour.reshape(-1, 2).astype(float) + 0.5
-    if len(pts) < 8:
-        return None
-    n = max(16, min(int(n_points), len(pts)))
-    idx = np.linspace(0, len(pts) - 1, n).round().astype(int)
-    return pts[idx]
-
-
-def _cue_line_points(cues) -> list[np.ndarray]:
-    """Extract text-line baseline polylines from a cue result (if any)."""
-    if cues is None:
-        return []
-    lines = getattr(cues, "text_lines", None) or []
-    out: list[np.ndarray] = []
-    for line in lines:
-        if not isinstance(line, dict):
-            continue
-        points = line.get("points")
-        if points is None:
-            continue
+    @classmethod
+    def finite_residual(cls, value, fallback: float) -> float:
+        """Guard a normalized residual to a finite non-negative value."""
         try:
-            arr = np.asarray(points, dtype=float).reshape(-1, 2)
+            val = float(value)
         except (TypeError, ValueError):
-            continue
-        if len(arr) >= 2 and np.all(np.isfinite(arr)):
-            out.append(arr)
-    return out
+            return float(fallback)
+        if not math.isfinite(val) or val < 0.0:
+            return float(fallback)
+        return val
 
 
-def _detrended_line_residuals(u, v, diagonal: float) -> np.ndarray:
-    """Perpendicular (vertical) residuals of unrolled baseline points to a line."""
-    u = np.asarray(u, dtype=float)
-    v = np.asarray(v, dtype=float)
-    if len(u) < 2 or not np.all(np.isfinite(u)) or not np.all(np.isfinite(v)):
-        return np.zeros(0, dtype=float)
-    if float(np.ptp(u)) < 1e-6:
-        return np.zeros(0, dtype=float)
-    matrix = np.vstack([u, np.ones_like(u)]).T
-    try:
-        coef, *_ = np.linalg.lstsq(matrix, v, rcond=None)
-    except np.linalg.LinAlgError:
-        return np.zeros(0, dtype=float)
-    return (v - matrix @ coef) / max(diagonal, 1e-9)
+class PageContourSampler:
+    """Samples the page boundary contour on a dark-canvas page."""
+
+    def __init__(self, config=None):
+        self.settings = SurfaceModelSettings.from_config(config)
+
+    def sample(self, image, n_points: int = 160) -> np.ndarray | None:
+        """Sample the page boundary contour (continuous pixel coordinates).
+
+        Returns an ``(N, 2)`` float array of points uniformly sampled around the
+        outer contour of the page on a dark canvas, or ``None`` when the image has
+        no dark canvas border / no large page component.
+        """
+        cfg = self.settings
+        rgb = RgbImage.coerce(image)
+        height, width = rgb.shape[:2]
+        if height < 16 or width < 16:
+            return None
+        border = np.concatenate(
+            [rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]], axis=0
+        ).astype(np.float32)
+        bg = np.median(border, axis=0)
+        near_bg = (
+            np.abs(border - bg[None, :]).max(axis=1)
+            < float(cfg["dark_canvas_background_tolerance"])
+        ).mean()
+        if not (
+            float(bg.mean()) < float(cfg["dark_canvas_max_mean"])
+            and float(near_bg) > float(cfg["dark_canvas_border_uniformity_min"])
+        ):
+            return None
+        diff = np.abs(rgb.astype(np.int16) - bg[None, None, :].astype(np.int16)).max(axis=2)
+        foreground = (diff > float(cfg["boundary_background_diff"])).astype(np.uint8) * 255
+        foreground = cv2.morphologyEx(
+            foreground, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8)
+        )
+        contours, _ = cv2.findContours(foreground, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not contours:
+            return None
+        contour = max(contours, key=cv2.contourArea)
+        if float(cv2.contourArea(contour)) < float(
+            cfg["boundary_min_area_fraction"]
+        ) * width * height:
+            return None
+        pts = contour.reshape(-1, 2).astype(float) + 0.5
+        if len(pts) < 8:
+            return None
+        n = max(16, min(int(n_points), len(pts)))
+        idx = np.linspace(0, len(pts) - 1, n).round().astype(int)
+        return pts[idx]
 
 
-def _line_residual_rms(image_to_flat, line_points, diagonal: float) -> float:
-    """RMS straightness/horizontalness residual of text lines after unrolling."""
-    chunks = []
-    for pts in line_points:
+class TextLineResidualMeasurer:
+    """Straightness/horizontalness residuals of unrolled text-line baselines."""
+
+    @classmethod
+    def line_points(cls, cues) -> list[np.ndarray]:
+        """Extract text-line baseline polylines from a cue result (if any)."""
+        if cues is None:
+            return []
+        lines = getattr(cues, "text_lines", None) or []
+        out: list[np.ndarray] = []
+        for line in lines:
+            if not isinstance(line, dict):
+                continue
+            points = line.get("points")
+            if points is None:
+                continue
+            try:
+                arr = np.asarray(points, dtype=float).reshape(-1, 2)
+            except (TypeError, ValueError):
+                continue
+            if len(arr) >= 2 and np.all(np.isfinite(arr)):
+                out.append(arr)
+        return out
+
+    @classmethod
+    def detrended(cls, u, v, diagonal: float) -> np.ndarray:
+        """Perpendicular (vertical) residuals of unrolled baseline points to a line."""
+        u = np.asarray(u, dtype=float)
+        v = np.asarray(v, dtype=float)
+        if len(u) < 2 or not np.all(np.isfinite(u)) or not np.all(np.isfinite(v)):
+            return np.zeros(0, dtype=float)
+        if float(np.ptp(u)) < 1e-6:
+            return np.zeros(0, dtype=float)
+        matrix = np.vstack([u, np.ones_like(u)]).T
         try:
-            u, v = image_to_flat(pts[:, 0], pts[:, 1])
-        except Exception:
-            continue
-        res = _detrended_line_residuals(u, v, diagonal)
-        if res.size:
-            chunks.append(res)
-    if not chunks:
-        return 0.0
-    stacked = np.concatenate(chunks)
-    return float(np.sqrt(np.mean(stacked ** 2)))
+            coef, *_ = np.linalg.lstsq(matrix, v, rcond=None)
+        except np.linalg.LinAlgError:
+            return np.zeros(0, dtype=float)
+        return (v - matrix @ coef) / max(diagonal, 1e-9)
 
-
-def _boundary_rectangle_residual(u, v, width: float, height: float, diagonal: float):
-    """Distance of unrolled image-boundary points to the output rectangle."""
-    u = np.asarray(u, dtype=float)
-    v = np.asarray(v, dtype=float)
-    dist = np.minimum(
-        np.minimum(np.abs(u), np.abs(u - width)),
-        np.minimum(np.abs(v), np.abs(v - height)),
-    )
-    return np.where(np.isfinite(dist), dist, 1.0) / max(diagonal, 1e-9)
+    @classmethod
+    def rms(cls, image_to_flat, line_points, diagonal: float) -> float:
+        """RMS straightness/horizontalness residual of text lines after unrolling."""
+        chunks = []
+        for pts in line_points:
+            try:
+                u, v = image_to_flat(pts[:, 0], pts[:, 1])
+            except Exception:
+                continue
+            res = cls.detrended(u, v, diagonal)
+            if res.size:
+                chunks.append(res)
+        if not chunks:
+            return 0.0
+        stacked = np.concatenate(chunks)
+        return float(np.sqrt(np.mean(stacked ** 2)))
 
 
 # ---------------------------------------------------------------------------
@@ -334,184 +340,210 @@ class ConeUnrollResult:
         return self.mapping.image_to_flat(x, y)
 
 
-def _cone_residual_vector(params, boundary_pts, line_points, width, height, diagonal):
-    aix, aiy, sin_alpha, afx, afy, k = params
-    if sin_alpha <= 0.0 or k <= 0.0:
-        return np.full(len(boundary_pts) + len(line_points) * 9 + 1, 1e4)
+class ConeModelFitter:
+    """Fits the orthographic-cone polar unrolling model from boundary + cues."""
 
-    def unroll(pts):
-        dx = pts[:, 0] - aix
-        dy = pts[:, 1] - aiy
-        rho = np.hypot(dx, dy)
-        phi = np.arctan2(dx, -dy)
-        psi = phi * sin_alpha
-        r = rho / (k * sin_alpha)
-        return afx + r * np.sin(psi), afy - r * np.cos(psi)
+    def __init__(self, config=None):
+        self.config = config
+        self.settings = SurfaceModelSettings.from_config(config)
 
-    ub, vb = unroll(boundary_pts)
-    bnd = _boundary_rectangle_residual(ub, vb, width, height, diagonal)
-    if not np.all(np.isfinite(bnd)):
-        return np.full(len(bnd) + len(line_points) * 9 + 1, 1e4)
-    chunks = [bnd]
-    for pts in line_points:
-        ul, vl = unroll(pts)
-        res = _detrended_line_residuals(ul, vl, diagonal)
-        if res.size == 0:
-            res = np.zeros(len(pts), dtype=float)
-        chunks.append(res)
-    return np.concatenate(chunks)
+    def fit(
+        self,
+        image,
+        cues=None,
+        width_out: int | None = None,
+        height_out: int | None = None,
+    ) -> tuple[ConeModel | None, float]:
+        """Fit the cone unrolling parameters from the image boundary + text cues.
 
+        Returns ``(model_or_None, normalized_residual)``.  When the fit cannot be
+        evaluated the normalized residual is the configured infeasible fallback.
+        """
+        cfg = self.settings
+        fallback = float(cfg["model_infeasible_residual"])
+        rgb = RgbImage.coerce(image)
+        height_img, width_img = rgb.shape[:2]
+        width = int(width_out if width_out is not None else width_img)
+        height = int(height_out if height_out is not None else height_img)
+        if width <= 0 or height <= 0:
+            return None, fallback
+        boundary_pts = PageContourSampler(self.config).sample(
+            rgb, int(cfg["cone_contour_points"])
+        )
+        if boundary_pts is None:
+            return None, fallback
+        line_points = TextLineResidualMeasurer.line_points(cues)
+        width_f = float(width)
+        height_f = float(height)
+        diagonal = math.hypot(width_f, height_f)
 
-def fit_cone_model(
-    image,
-    cues=None,
-    config=None,
-    width_out: int | None = None,
-    height_out: int | None = None,
-) -> tuple[ConeModel | None, float]:
-    """Fit the cone unrolling parameters from the image boundary + text cues.
-
-    Returns ``(model_or_None, normalized_residual)``.  When the fit cannot be
-    evaluated the normalized residual is the configured infeasible fallback.
-    """
-    cfg = model_cfg(config)
-    fallback = float(cfg["model_infeasible_residual"])
-    rgb = RgbImage.coerce(image)
-    height_img, width_img = rgb.shape[:2]
-    width = int(width_out if width_out is not None else width_img)
-    height = int(height_out if height_out is not None else height_img)
-    if width <= 0 or height <= 0:
-        return None, fallback
-    boundary_pts = extract_page_contour_points(
-        rgb, config, int(cfg["cone_contour_points"])
-    )
-    if boundary_pts is None:
-        return None, fallback
-    line_points = _cue_line_points(cues)
-    width_f = float(width)
-    height_f = float(height)
-    diagonal = math.hypot(width_f, height_f)
-
-    lo = np.array(
-        [
-            0.0,
-            0.2 * height_img,
-            0.2,
-            0.0,
-            0.7 * height_f,
-            0.2,
-        ],
-        dtype=float,
-    )
-    hi = np.array(
-        [
-            float(width_img),
-            1.5 * height_img,
-            0.98,
-            width_f,
-            2.0 * height_f,
-            5.0,
-        ],
-        dtype=float,
-    )
-    flat_y0 = float(cfg["cone_flat_apex_y_factor"]) * height_f
-    k0 = float(cfg["cone_initial_scale"])
-    max_nfev = int(cfg["cone_max_nfev"])
-    best = None
-    for fx, fy, s0 in _CONE_STARTS:
-        p0 = np.array(
+        lo = np.array(
             [
-                fx * width_img,
-                fy * height_img,
-                s0,
-                0.5 * width_f,
-                flat_y0,
-                k0,
+                0.0,
+                0.2 * height_img,
+                0.2,
+                0.0,
+                0.7 * height_f,
+                0.2,
             ],
             dtype=float,
         )
-        p0 = np.clip(
-            p0,
-            lo + 1e-6 * np.maximum(np.abs(lo), 1.0),
-            hi - 1e-6 * np.maximum(np.abs(hi), 1.0),
+        hi = np.array(
+            [
+                float(width_img),
+                1.5 * height_img,
+                0.98,
+                width_f,
+                2.0 * height_f,
+                5.0,
+            ],
+            dtype=float,
         )
-        try:
-            result = least_squares(
-                _cone_residual_vector,
-                p0,
-                args=(boundary_pts, line_points, width_f, height_f, diagonal),
-                bounds=(lo, hi),
-                x_scale="jac",
-                max_nfev=max_nfev,
-                xtol=1e-10,
-                ftol=1e-10,
+        flat_y0 = float(cfg["cone_flat_apex_y_factor"]) * height_f
+        k0 = float(cfg["cone_initial_scale"])
+        max_nfev = int(cfg["cone_max_nfev"])
+        best = None
+        for fx, fy, s0 in CONE_STARTS:
+            p0 = np.array(
+                [
+                    fx * width_img,
+                    fy * height_img,
+                    s0,
+                    0.5 * width_f,
+                    flat_y0,
+                    k0,
+                ],
+                dtype=float,
             )
-        except (ValueError, np.linalg.LinAlgError):
-            continue
-        if not np.all(np.isfinite(result.x)) or not np.all(np.isfinite(result.fun)):
-            continue
-        if best is None or result.cost < best.cost:
-            best = result
-    if best is None:
-        return None, fallback
-    residual = float(np.sqrt(np.mean(best.fun ** 2)))
-    residual = _finite_residual(residual, fallback)
-    p = best.x
-    model = ConeModel(
-        apex_img_x=float(p[0]),
-        apex_img_y=float(p[1]),
-        sin_alpha=float(p[2]),
-        apex_flat_x=float(p[3]),
-        apex_flat_y=float(p[4]),
-        k=float(p[5]),
-        width_out=width,
-        height_out=height,
-        fit_rms_normalized=residual,
-        n_boundary_points=int(len(boundary_pts)),
-        n_line_points=int(sum(len(p) for p in line_points)),
-    )
-    return model, residual
-
-
-def _render_cone(rgb, model: ConeModel, config) -> ConeUnrollResult:
-    inset = float(model_cfg(config).get("edge_inset_px", 0.5))
-    map_x, map_y = model.remap_maps(inset_px=inset)
-    rectified = cv2.remap(
-        np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
-        map_x,
-        map_y,
-        interpolation=UnrollInterpolation.flag(config),
-        borderMode=cv2.BORDER_REPLICATE,
-    )
-    return ConeUnrollResult(
-        image=np.ascontiguousarray(rectified),
-        mapping=model,
-        model=model,
-        remap_calls=1,
-    )
-
-
-def unroll_cone(
-    image,
-    config=None,
-    cues=None,
-    model: ConeModel | None = None,
-    width_out: int | None = None,
-    height_out: int | None = None,
-) -> ConeUnrollResult | None:
-    """Unroll a cone page with the fitted polar model (one ``cv2.remap``)."""
-    rgb = RgbImage.coerce(image)
-    if width_out is None:
-        width_out = rgb.shape[1]
-    if height_out is None:
-        height_out = rgb.shape[0]
-    if model is None:
-        model, _ = fit_cone_model(
-            rgb, cues=cues, config=config, width_out=width_out, height_out=height_out
+            p0 = np.clip(
+                p0,
+                lo + 1e-6 * np.maximum(np.abs(lo), 1.0),
+                hi - 1e-6 * np.maximum(np.abs(hi), 1.0),
+            )
+            try:
+                result = least_squares(
+                    self._residual_vector,
+                    p0,
+                    args=(boundary_pts, line_points, width_f, height_f, diagonal),
+                    bounds=(lo, hi),
+                    x_scale="jac",
+                    max_nfev=max_nfev,
+                    xtol=1e-10,
+                    ftol=1e-10,
+                )
+            except (ValueError, np.linalg.LinAlgError):
+                continue
+            if not np.all(np.isfinite(result.x)) or not np.all(np.isfinite(result.fun)):
+                continue
+            if best is None or result.cost < best.cost:
+                best = result
+        if best is None:
+            return None, fallback
+        residual = float(np.sqrt(np.mean(best.fun ** 2)))
+        residual = SurfaceModelSettings.finite_residual(residual, fallback)
+        p = best.x
+        model = ConeModel(
+            apex_img_x=float(p[0]),
+            apex_img_y=float(p[1]),
+            sin_alpha=float(p[2]),
+            apex_flat_x=float(p[3]),
+            apex_flat_y=float(p[4]),
+            k=float(p[5]),
+            width_out=width,
+            height_out=height,
+            fit_rms_normalized=residual,
+            n_boundary_points=int(len(boundary_pts)),
+            n_line_points=int(sum(len(p) for p in line_points)),
         )
-    if model is None:
-        return None
-    return _render_cone(rgb, model, config)
+        return model, residual
+
+    def _residual_vector(
+        self, params, boundary_pts, line_points, width, height, diagonal
+    ):
+        aix, aiy, sin_alpha, afx, afy, k = params
+        if sin_alpha <= 0.0 or k <= 0.0:
+            return np.full(len(boundary_pts) + len(line_points) * 9 + 1, 1e4)
+
+        def unroll(pts):
+            dx = pts[:, 0] - aix
+            dy = pts[:, 1] - aiy
+            rho = np.hypot(dx, dy)
+            phi = np.arctan2(dx, -dy)
+            psi = phi * sin_alpha
+            r = rho / (k * sin_alpha)
+            return afx + r * np.sin(psi), afy - r * np.cos(psi)
+
+        ub, vb = unroll(boundary_pts)
+        bnd = self._boundary_rectangle_residual(ub, vb, width, height, diagonal)
+        if not np.all(np.isfinite(bnd)):
+            return np.full(len(bnd) + len(line_points) * 9 + 1, 1e4)
+        chunks = [bnd]
+        for pts in line_points:
+            ul, vl = unroll(pts)
+            res = TextLineResidualMeasurer.detrended(ul, vl, diagonal)
+            if res.size == 0:
+                res = np.zeros(len(pts), dtype=float)
+            chunks.append(res)
+        return np.concatenate(chunks)
+
+    @staticmethod
+    def _boundary_rectangle_residual(u, v, width: float, height: float, diagonal: float):
+        """Distance of unrolled image-boundary points to the output rectangle."""
+        u = np.asarray(u, dtype=float)
+        v = np.asarray(v, dtype=float)
+        dist = np.minimum(
+            np.minimum(np.abs(u), np.abs(u - width)),
+            np.minimum(np.abs(v), np.abs(v - height)),
+        )
+        return np.where(np.isfinite(dist), dist, 1.0) / max(diagonal, 1e-9)
+
+
+class ConeUnroller:
+    """Unrolls a cone page with the fitted polar model."""
+
+    def __init__(self, config=None):
+        self.config = config
+        self.settings = SurfaceModelSettings.from_config(config)
+
+    def unroll(
+        self,
+        image,
+        cues=None,
+        model: ConeModel | None = None,
+        width_out: int | None = None,
+        height_out: int | None = None,
+    ) -> ConeUnrollResult | None:
+        """Unroll a cone page with the fitted polar model (one ``cv2.remap``)."""
+        rgb = RgbImage.coerce(image)
+        if width_out is None:
+            width_out = rgb.shape[1]
+        if height_out is None:
+            height_out = rgb.shape[0]
+        if model is None:
+            model, _ = ConeModelFitter(self.config).fit(
+                rgb, cues=cues, width_out=width_out, height_out=height_out
+            )
+        if model is None:
+            return None
+        return self.render(rgb, model)
+
+    def render(self, rgb, model: ConeModel) -> ConeUnrollResult:
+        """Render the unrolled page for a fitted cone model (one ``cv2.remap``)."""
+        inset = float(self.settings.get("edge_inset_px", 0.5))
+        map_x, map_y = model.remap_maps(inset_px=inset)
+        rectified = cv2.remap(
+            np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
+            map_x,
+            map_y,
+            interpolation=UnrollInterpolation.flag(self.config),
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        return ConeUnrollResult(
+            image=np.ascontiguousarray(rectified),
+            mapping=model,
+            model=model,
+            remap_calls=1,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -620,178 +652,192 @@ class GeneralUnrollResult:
         return self.mapping.image_to_flat(x, y)
 
 
-def build_general_model(
-    curves: BoundaryCurves,
-    width_out: int,
-    height_out: int,
-    image_width: int,
-    cues=None,
-    config=None,
-    center_x: float | None = None,
-) -> tuple[GeneralModel | None, float]:
-    """Recover the non-parametric vertical-ruling model from boundary curves.
+class GeneralModelBuilder:
+    """Recovers the non-parametric vertical-ruling model from boundary curves."""
 
-    Returns ``(model_or_None, normalized_residual)``.  ``model`` is ``None``
-    when no depth scale satisfies the width/arc-length constraint (the
-    boundary height profile is incompatible with a vertical-ruling developable
-    such as a cone); the returned residual is then the infeasible fallback.
-    """
-    cfg = model_cfg(config)
-    fallback = float(cfg["model_infeasible_residual"])
-    if curves is None or width_out <= 0 or height_out <= 0:
-        return None, fallback
-    xs = np.asarray(curves.xs, dtype=float)
-    if len(xs) < 8:
-        return None, fallback
-    height_arr = np.asarray(curves.y_bottom - curves.y_top, dtype=float)
-    width_f = float(width_out)
-    height_f = float(height_out)
-    diagonal = math.hypot(width_f, height_f)
-    n = max(64, min(int(cfg["general_boundary_samples"]), 4000))
-    x_grid = np.linspace(float(curves.x_left), float(curves.x_right), n)
-    # The boundary height profile h(x) is smooth; fitting a polynomial removes
-    # pixel-level staircase noise whose derivative would otherwise inflate the
-    # cross-section arc length and distort the recovered flat coordinate.
-    smooth_degree = int(cfg.get("general_height_smooth_degree", 0) or 0)
-    if 2 <= smooth_degree < len(xs) - 1:
-        xs_center = float(np.mean(xs))
-        xs_scale = float(np.std(xs))
-        if xs_scale <= 1e-9:
-            xs_scale = 1.0
-        coef = np.polyfit((xs - xs_center) / xs_scale, height_arr, smooth_degree)
-        height_spline = CubicSpline(
-            x_grid,
-            np.polyval(coef, (x_grid - xs_center) / xs_scale),
-            extrapolate=True,
-        )
-    else:
-        height_spline = CubicSpline(xs, height_arr, extrapolate=True)
-    hd = height_spline(x_grid)
-    if not np.all(np.isfinite(hd)) or np.any(hd <= 1e-6):
-        return None, fallback
-    dhd = height_spline(x_grid, 1)
-    if center_x is None:
-        center_x = float(image_width) / 2.0
-    else:
-        center_x = float(center_x)
-    X = (x_grid - center_x) * height_f / hd
-    dXdx = np.gradient(X, x_grid)
+    def __init__(self, config=None):
+        self.settings = SurfaceModelSettings.from_config(config)
 
-    def total_arc_length(depth_scale: float) -> float:
-        dZdx = -depth_scale * dhd / (hd * hd)
-        return float(np.trapezoid(np.hypot(dXdx, dZdx), x_grid))
+    def build(
+        self,
+        curves: BoundaryCurves,
+        width_out: int,
+        height_out: int,
+        image_width: int,
+        cues=None,
+        center_x: float | None = None,
+    ) -> tuple[GeneralModel | None, float]:
+        """Recover the non-parametric vertical-ruling model from boundary curves.
 
-    c_lo = float(cfg["general_depth_min"])
-    c_hi = float(cfg["general_depth_max"])
-    if c_lo <= 0.0:
-        c_lo = 1e-3
-    if c_hi <= c_lo:
-        c_hi = c_lo * 1e6
-    if total_arc_length(c_lo) >= width_f:
-        return None, fallback
-    for _ in range(8):
-        if total_arc_length(c_hi) >= width_f:
-            break
-        c_hi *= 10.0
-    if total_arc_length(c_hi) < width_f:
-        return None, fallback
-    try:
-        depth_scale = float(
-            brentq(
-                lambda c: total_arc_length(c) - width_f,
-                c_lo,
-                c_hi,
-                xtol=1e-9,
-                rtol=1e-9,
-                maxiter=100,
+        Returns ``(model_or_None, normalized_residual)``.  ``model`` is ``None``
+        when no depth scale satisfies the width/arc-length constraint (the
+        boundary height profile is incompatible with a vertical-ruling developable
+        such as a cone); the returned residual is then the infeasible fallback.
+        """
+        cfg = self.settings
+        fallback = float(cfg["model_infeasible_residual"])
+        if curves is None or width_out <= 0 or height_out <= 0:
+            return None, fallback
+        xs = np.asarray(curves.xs, dtype=float)
+        if len(xs) < 8:
+            return None, fallback
+        height_arr = np.asarray(curves.y_bottom - curves.y_top, dtype=float)
+        width_f = float(width_out)
+        height_f = float(height_out)
+        diagonal = math.hypot(width_f, height_f)
+        n = max(64, min(int(cfg["general_boundary_samples"]), 4000))
+        x_grid = np.linspace(float(curves.x_left), float(curves.x_right), n)
+        # The boundary height profile h(x) is smooth; fitting a polynomial removes
+        # pixel-level staircase noise whose derivative would otherwise inflate the
+        # cross-section arc length and distort the recovered flat coordinate.
+        smooth_degree = int(cfg.get("general_height_smooth_degree", 0) or 0)
+        if 2 <= smooth_degree < len(xs) - 1:
+            xs_center = float(np.mean(xs))
+            xs_scale = float(np.std(xs))
+            if xs_scale <= 1e-9:
+                xs_scale = 1.0
+            coef = np.polyfit((xs - xs_center) / xs_scale, height_arr, smooth_degree)
+            height_spline = CubicSpline(
+                x_grid,
+                np.polyval(coef, (x_grid - xs_center) / xs_scale),
+                extrapolate=True,
             )
+        else:
+            height_spline = CubicSpline(xs, height_arr, extrapolate=True)
+        hd = height_spline(x_grid)
+        if not np.all(np.isfinite(hd)) or np.any(hd <= 1e-6):
+            return None, fallback
+        dhd = height_spline(x_grid, 1)
+        if center_x is None:
+            center_x = float(image_width) / 2.0
+        else:
+            center_x = float(center_x)
+        X = (x_grid - center_x) * height_f / hd
+        dXdx = np.gradient(X, x_grid)
+
+        def total_arc_length(depth_scale: float) -> float:
+            dZdx = -depth_scale * dhd / (hd * hd)
+            return float(np.trapezoid(np.hypot(dXdx, dZdx), x_grid))
+
+        c_lo = float(cfg["general_depth_min"])
+        c_hi = float(cfg["general_depth_max"])
+        if c_lo <= 0.0:
+            c_lo = 1e-3
+        if c_hi <= c_lo:
+            c_hi = c_lo * 1e6
+        if total_arc_length(c_lo) >= width_f:
+            return None, fallback
+        for _ in range(8):
+            if total_arc_length(c_hi) >= width_f:
+                break
+            c_hi *= 10.0
+        if total_arc_length(c_hi) < width_f:
+            return None, fallback
+        try:
+            depth_scale = float(
+                brentq(
+                    lambda c: total_arc_length(c) - width_f,
+                    c_lo,
+                    c_hi,
+                    xtol=1e-9,
+                    rtol=1e-9,
+                    maxiter=100,
+                )
+            )
+        except ValueError:
+            return None, fallback
+        integrand = np.hypot(dXdx, -depth_scale * dhd / (hd * hd))
+        cumulative = np.concatenate(
+            [[0.0], np.cumsum(0.5 * (integrand[1:] + integrand[:-1]) * np.diff(x_grid))]
         )
-    except ValueError:
-        return None, fallback
-    integrand = np.hypot(dXdx, -depth_scale * dhd / (hd * hd))
-    cumulative = np.concatenate(
-        [[0.0], np.cumsum(0.5 * (integrand[1:] + integrand[:-1]) * np.diff(x_grid))]
-    )
-    if not np.isfinite(cumulative[-1]) or cumulative[-1] <= 0.0:
-        return None, fallback
-    u_curve = cumulative / cumulative[-1] * width_f
-    if np.any(np.diff(u_curve) <= 0.0):
-        return None, fallback
+        if not np.isfinite(cumulative[-1]) or cumulative[-1] <= 0.0:
+            return None, fallback
+        u_curve = cumulative / cumulative[-1] * width_f
+        if np.any(np.diff(u_curve) <= 0.0):
+            return None, fallback
 
-    model = GeneralModel(
-        x_grid=x_grid,
-        u_curve=u_curve,
-        x_left=float(curves.x_left),
-        x_right=float(curves.x_right),
-        center_spline=curves.center_spline,
-        height_spline=height_spline,
-        top_spline=curves.top_spline,
-        bottom_spline=curves.bottom_spline,
-        width_out=int(width_out),
-        height_out=int(height_out),
-        depth_scale=depth_scale,
-        center_x=center_x,
-    )
-    residual = _line_residual_rms(
-        model.image_to_flat, _cue_line_points(cues), diagonal
-    )
-    residual = _finite_residual(residual, fallback)
-    model.fit_rms_normalized = residual
-    return model, residual
-
-
-def _render_general(
-    rgb, model: GeneralModel, curves: BoundaryCurves | None, config
-) -> GeneralUnrollResult:
-    inset = float(model_cfg(config).get("edge_inset_px", 0.5))
-    map_x, map_y = model.remap_maps(inset_px=inset)
-    rectified = cv2.remap(
-        np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
-        map_x,
-        map_y,
-        interpolation=UnrollInterpolation.flag(config),
-        borderMode=cv2.BORDER_REPLICATE,
-    )
-    return GeneralUnrollResult(
-        image=np.ascontiguousarray(rectified),
-        mapping=model,
-        model=model,
-        curves=curves,
-        remap_calls=1,
-    )
-
-
-def unroll_general(
-    image,
-    config=None,
-    cues=None,
-    curves: BoundaryCurves | None = None,
-    model: GeneralModel | None = None,
-    width_out: int | None = None,
-    height_out: int | None = None,
-) -> GeneralUnrollResult | None:
-    """Unroll a general-developable page (one ``cv2.remap``)."""
-    rgb = RgbImage.coerce(image)
-    if width_out is None:
-        width_out = rgb.shape[1]
-    if height_out is None:
-        height_out = rgb.shape[0]
-    if curves is None:
-        curves = BoundaryCurveExtractor(config).extract(rgb)
-    if curves is None:
-        return None
-    if model is None:
-        model, _ = build_general_model(
-            curves,
-            width_out,
-            height_out,
-            rgb.shape[1],
-            cues=cues,
-            config=config,
+        model = GeneralModel(
+            x_grid=x_grid,
+            u_curve=u_curve,
+            x_left=float(curves.x_left),
+            x_right=float(curves.x_right),
+            center_spline=curves.center_spline,
+            height_spline=height_spline,
+            top_spline=curves.top_spline,
+            bottom_spline=curves.bottom_spline,
+            width_out=int(width_out),
+            height_out=int(height_out),
+            depth_scale=depth_scale,
+            center_x=center_x,
         )
-    if model is None:
-        return None
-    return _render_general(rgb, model, curves, config)
+        residual = TextLineResidualMeasurer.rms(
+            model.image_to_flat,
+            TextLineResidualMeasurer.line_points(cues),
+            diagonal,
+        )
+        residual = SurfaceModelSettings.finite_residual(residual, fallback)
+        model.fit_rms_normalized = residual
+        return model, residual
+
+
+class GeneralUnroller:
+    """Unrolls a general-developable page with the recovered vertical-ruling model."""
+
+    def __init__(self, config=None):
+        self.config = config
+        self.settings = SurfaceModelSettings.from_config(config)
+
+    def unroll(
+        self,
+        image,
+        cues=None,
+        curves: BoundaryCurves | None = None,
+        model: GeneralModel | None = None,
+        width_out: int | None = None,
+        height_out: int | None = None,
+    ) -> GeneralUnrollResult | None:
+        """Unroll a general-developable page (one ``cv2.remap``)."""
+        rgb = RgbImage.coerce(image)
+        if width_out is None:
+            width_out = rgb.shape[1]
+        if height_out is None:
+            height_out = rgb.shape[0]
+        if curves is None:
+            curves = BoundaryCurveExtractor(self.config).extract(rgb)
+        if curves is None:
+            return None
+        if model is None:
+            model, _ = GeneralModelBuilder(self.config).build(
+                curves,
+                width_out,
+                height_out,
+                rgb.shape[1],
+                cues=cues,
+            )
+        if model is None:
+            return None
+        return self.render(rgb, model, curves)
+
+    def render(
+        self, rgb, model: GeneralModel, curves: BoundaryCurves | None
+    ) -> GeneralUnrollResult:
+        """Render the unrolled page for a recovered general model (one remap)."""
+        inset = float(self.settings.get("edge_inset_px", 0.5))
+        map_x, map_y = model.remap_maps(inset_px=inset)
+        rectified = cv2.remap(
+            np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
+            map_x,
+            map_y,
+            interpolation=UnrollInterpolation.flag(self.config),
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        return GeneralUnrollResult(
+            image=np.ascontiguousarray(rectified),
+            mapping=model,
+            model=model,
+            curves=curves,
+            remap_calls=1,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -843,212 +889,225 @@ class ModelSelection:
     reason: str
 
 
-def _render_cylinder(
-    rgb,
-    config,
-    curves: BoundaryCurves,
-    model: CylinderModel,
-    width_out: int,
-    height_out: int,
-) -> UnrollResult:
-    mapping = UnrollMapping.from_model(model, curves, width_out, height_out)
-    inset = float(model_cfg(config).get("edge_inset_px", 0.5))
-    map_x, map_y = mapping.remap_maps(inset_px=inset)
-    rectified = cv2.remap(
-        np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
-        map_x,
-        map_y,
-        interpolation=UnrollInterpolation.flag(config),
-        borderMode=cv2.BORDER_REPLICATE,
-    )
-    return UnrollResult(
-        image=np.ascontiguousarray(rectified),
-        mapping=mapping,
-        model=model,
-        curves=curves,
-        remap_calls=1,
-    )
+class SurfaceModelEvaluator:
+    """Fits and evaluates all candidate surface models for one page."""
 
+    def __init__(self, config=None):
+        self.config = config
+        self.settings = SurfaceModelSettings.from_config(config)
 
-def evaluate_surface_models(
-    image,
-    config=None,
-    cues=None,
-    curves: BoundaryCurves | None = None,
-    width_out: int | None = None,
-    height_out: int | None = None,
-    center_x: float | None = None,
-) -> ModelEvaluation:
-    """Fit/evaluate all three candidate surface models and their residuals."""
-    cfg = model_cfg(config)
-    fallback = float(cfg["model_infeasible_residual"])
-    rgb = RgbImage.coerce(image)
-    if width_out is None:
-        width_out = rgb.shape[1]
-    if height_out is None:
-        height_out = rgb.shape[0]
-    width_out = int(width_out)
-    height_out = int(height_out)
-    if curves is None:
-        curves = BoundaryCurveExtractor(config).extract(rgb)
+    def evaluate(
+        self,
+        image,
+        cues=None,
+        curves: BoundaryCurves | None = None,
+        width_out: int | None = None,
+        height_out: int | None = None,
+        center_x: float | None = None,
+    ) -> ModelEvaluation:
+        """Fit/evaluate all three candidate surface models and their residuals."""
+        cfg = self.settings
+        fallback = float(cfg["model_infeasible_residual"])
+        rgb = RgbImage.coerce(image)
+        if width_out is None:
+            width_out = rgb.shape[1]
+        if height_out is None:
+            height_out = rgb.shape[0]
+        width_out = int(width_out)
+        height_out = int(height_out)
+        if curves is None:
+            curves = BoundaryCurveExtractor(self.config).extract(rgb)
 
-    cylinder_model = None
-    cylinder_residual = fallback
-    if curves is not None:
-        cylinder_model = CylinderModelFitter(config).fit(curves, width_out, height_out)
-        if cylinder_model is not None:
-            cylinder_residual = _finite_residual(
-                cylinder_model.fit_rms_normalized, fallback
+        cylinder_model = None
+        cylinder_residual = fallback
+        if curves is not None:
+            cylinder_model = CylinderModelFitter(self.config).fit(
+                curves, width_out, height_out
             )
+            if cylinder_model is not None:
+                cylinder_residual = SurfaceModelSettings.finite_residual(
+                    cylinder_model.fit_rms_normalized, fallback
+                )
 
-    cone_model, cone_residual = fit_cone_model(
-        rgb,
-        cues=cues,
-        config=config,
-        width_out=width_out,
-        height_out=height_out,
-    )
-    cone_residual = _finite_residual(cone_residual, fallback)
-
-    general_model = None
-    general_residual = fallback
-    if curves is not None:
-        general_model, general_residual = build_general_model(
-            curves,
-            width_out,
-            height_out,
-            rgb.shape[1],
+        cone_model, cone_residual = ConeModelFitter(self.config).fit(
+            rgb,
             cues=cues,
-            config=config,
-            center_x=center_x,
+            width_out=width_out,
+            height_out=height_out,
         )
-    general_residual = _finite_residual(general_residual, fallback)
+        cone_residual = SurfaceModelSettings.finite_residual(cone_residual, fallback)
 
-    residuals = {
-        "cylinder": float(cylinder_residual),
-        "cone": float(cone_residual),
-        "general_developable": float(general_residual),
-    }
-    return ModelEvaluation(
-        residuals=residuals,
-        cylinder=cylinder_model,
-        cone=cone_model,
-        general=general_model,
-        curves=curves,
-        width_out=width_out,
-        height_out=height_out,
-    )
-
-
-def model_tolerance(config, model_name: str) -> float:
-    """Tolerance on the normalized residual for ``model_name``."""
-    cfg = model_cfg(config)
-    key = f"model_tolerance_{model_name}"
-    if key in cfg and cfg[key] is not None:
-        return float(cfg[key])
-    return float(cfg["model_tolerance"])
-
-
-def choose_surface_model(
-    evaluation: ModelEvaluation, config=None, force_model: str | None = None
-) -> ModelSelection:
-    """Select the first candidate (simple to complex) within tolerance."""
-    if force_model is not None:
-        if force_model not in MODEL_NAMES:
-            raise ValueError(
-                f"unknown surface model {force_model!r}; expected one of "
-                f"{', '.join(MODEL_NAMES)}"
+        general_model = None
+        general_residual = fallback
+        if curves is not None:
+            general_model, general_residual = GeneralModelBuilder(self.config).build(
+                curves,
+                width_out,
+                height_out,
+                rgb.shape[1],
+                cues=cues,
+                center_x=center_x,
             )
-        return ModelSelection(
-            model_name=force_model,
-            residuals=dict(evaluation.residuals),
-            forced=True,
-            reason="forced",
+        general_residual = SurfaceModelSettings.finite_residual(
+            general_residual, fallback
         )
-    models = evaluation.models()
-    for name in MODEL_NAMES:
-        if models.get(name) is None:
-            continue
-        tol = model_tolerance(config, name)
-        residual = float(evaluation.residuals.get(name, math.inf))
-        if math.isfinite(residual) and residual <= tol:
+
+        residuals = {
+            "cylinder": float(cylinder_residual),
+            "cone": float(cone_residual),
+            "general_developable": float(general_residual),
+        }
+        return ModelEvaluation(
+            residuals=residuals,
+            cylinder=cylinder_model,
+            cone=cone_model,
+            general=general_model,
+            curves=curves,
+            width_out=width_out,
+            height_out=height_out,
+        )
+
+
+class SurfaceModelSelector:
+    """Selects the first surface model (simple to complex) within tolerance."""
+
+    def __init__(self, config=None):
+        self.config = config
+
+    def choose(
+        self, evaluation: ModelEvaluation, force_model: str | None = None
+    ) -> ModelSelection:
+        """Select the first candidate (simple to complex) within tolerance."""
+        if force_model is not None:
+            if force_model not in MODEL_NAMES:
+                raise ValueError(
+                    f"unknown surface model {force_model!r}; expected one of "
+                    f"{', '.join(MODEL_NAMES)}"
+                )
             return ModelSelection(
-                model_name=name,
+                model_name=force_model,
+                residuals=dict(evaluation.residuals),
+                forced=True,
+                reason="forced",
+            )
+        models = evaluation.models()
+        for name in MODEL_NAMES:
+            if models.get(name) is None:
+                continue
+            tol = SurfaceModelSettings.tolerance(self.config, name)
+            residual = float(evaluation.residuals.get(name, math.inf))
+            if math.isfinite(residual) and residual <= tol:
+                return ModelSelection(
+                    model_name=name,
+                    residuals=dict(evaluation.residuals),
+                    forced=False,
+                    reason="within_tolerance",
+                )
+        available = [
+            name for name in MODEL_NAMES if models.get(name) is not None
+        ]
+        if available:
+            best = min(
+                available,
+                key=lambda name: float(evaluation.residuals.get(name, math.inf)),
+            )
+            return ModelSelection(
+                model_name=best,
                 residuals=dict(evaluation.residuals),
                 forced=False,
-                reason="within_tolerance",
+                reason="fallback_min_residual",
             )
-    available = [
-        name for name in MODEL_NAMES if models.get(name) is not None
-    ]
-    if available:
-        best = min(
-            available, key=lambda name: float(evaluation.residuals.get(name, math.inf))
-        )
         return ModelSelection(
-            model_name=best,
+            model_name=None,
             residuals=dict(evaluation.residuals),
             forced=False,
-            reason="fallback_min_residual",
+            reason="no_model_available",
         )
-    return ModelSelection(
-        model_name=None,
-        residuals=dict(evaluation.residuals),
-        forced=False,
-        reason="no_model_available",
-    )
 
 
-def render_surface_model(
-    image,
-    config,
-    curves: BoundaryCurves | None,
-    evaluation: ModelEvaluation,
-    model_name: str | None,
-):
-    """Render the unrolled page for a previously evaluated/chosen model.
+class SurfaceModelRenderer:
+    """Renders the unrolled page for a previously evaluated/chosen model."""
 
-    Returns the unroll result (with ``image``, ``mapping``, ``model``) or
-    ``None`` when the chosen model is unavailable for this page.
-    """
-    if model_name not in MODEL_NAMES:
-        return None
-    rgb = RgbImage.coerce(image)
-    models = evaluation.models()
-    model = models.get(model_name)
-    if model is None:
-        return None
-    if model_name == "cylinder":
-        if curves is None:
+    def __init__(self, config=None):
+        self.config = config
+        self.settings = SurfaceModelSettings.from_config(config)
+
+    def render(
+        self,
+        image,
+        curves: BoundaryCurves | None,
+        evaluation: ModelEvaluation,
+        model_name: str | None,
+    ):
+        """Render the unrolled page for a previously evaluated/chosen model.
+
+        Returns the unroll result (with ``image``, ``mapping``, ``model``) or
+        ``None`` when the chosen model is unavailable for this page.
+        """
+        if model_name not in MODEL_NAMES:
             return None
-        return _render_cylinder(
-            rgb,
-            config,
-            curves,
-            model,
-            evaluation.width_out,
-            evaluation.height_out,
+        rgb = RgbImage.coerce(image)
+        models = evaluation.models()
+        model = models.get(model_name)
+        if model is None:
+            return None
+        if model_name == "cylinder":
+            if curves is None:
+                return None
+            return self._render_cylinder(
+                rgb,
+                curves,
+                model,
+                evaluation.width_out,
+                evaluation.height_out,
+            )
+        if model_name == "cone":
+            return ConeUnroller(self.config).render(rgb, model)
+        return GeneralUnroller(self.config).render(rgb, model, curves)
+
+    def _render_cylinder(
+        self,
+        rgb,
+        curves: BoundaryCurves,
+        model: CylinderModel,
+        width_out: int,
+        height_out: int,
+    ) -> UnrollResult:
+        mapping = UnrollMapping.from_model(model, curves, width_out, height_out)
+        inset = float(self.settings.get("edge_inset_px", 0.5))
+        map_x, map_y = mapping.remap_maps(inset_px=inset)
+        rectified = cv2.remap(
+            np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
+            map_x,
+            map_y,
+            interpolation=UnrollInterpolation.flag(self.config),
+            borderMode=cv2.BORDER_REPLICATE,
         )
-    if model_name == "cone":
-        return _render_cone(rgb, model, config)
-    return _render_general(rgb, model, curves, config)
+        return UnrollResult(
+            image=np.ascontiguousarray(rectified),
+            mapping=mapping,
+            model=model,
+            curves=curves,
+            remap_calls=1,
+        )
 
 
 __all__ = [
     "MODEL_NAMES",
     "ConeModel",
+    "ConeModelFitter",
     "ConeUnrollResult",
+    "ConeUnroller",
     "GeneralModel",
+    "GeneralModelBuilder",
     "GeneralUnrollResult",
+    "GeneralUnroller",
     "ModelEvaluation",
     "ModelSelection",
-    "build_general_model",
-    "choose_surface_model",
-    "evaluate_surface_models",
-    "extract_page_contour_points",
-    "fit_cone_model",
-    "model_tolerance",
-    "render_surface_model",
-    "unroll_cone",
-    "unroll_general",
+    "PageContourSampler",
+    "SurfaceModelEvaluator",
+    "SurfaceModelRenderer",
+    "SurfaceModelSelector",
+    "SurfaceModelSettings",
+    "TextLineResidualMeasurer",
 ]
