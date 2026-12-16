@@ -1,0 +1,9 @@
+"""Fixture: implementation inheritance violates R2."""
+
+
+class Base:
+    pass
+
+
+class Derived(Base):
+    pass

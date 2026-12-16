@@ -1,0 +1,3 @@
+"""Fixture: a relative import violates R6."""
+
+from . import sibling

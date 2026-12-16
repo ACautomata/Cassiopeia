@@ -1,0 +1,21 @@
+"""Fixture: tests scope allows module-level helpers and fixtures."""
+
+import pytest
+
+LIMIT = 3
+
+
+def _helper(value):
+    return value + 1
+
+
+@pytest.fixture
+def sample_value():
+    return LIMIT
+
+
+def test_nested_function_is_allowed():
+    def inner(value):
+        return value * 2
+
+    assert inner(_helper(1)) == 4

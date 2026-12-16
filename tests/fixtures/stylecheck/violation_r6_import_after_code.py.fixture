@@ -1,0 +1,4 @@
+"""Fixture: a module-level import after code violates R6."""
+
+VALUE = 1
+import json

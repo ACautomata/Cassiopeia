@@ -1,0 +1,6 @@
+"""Fixture: a try/except-wrapped import violates R6."""
+
+try:
+    import yaml
+except ImportError:
+    yaml = None

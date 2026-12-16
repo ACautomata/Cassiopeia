@@ -1,0 +1,7 @@
+"""Fixture: a function-level import violates R6."""
+
+
+class Loader:
+    def load(self):
+        import json
+        return json
