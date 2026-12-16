@@ -428,3 +428,47 @@ def test_train_collects_fixed_length_trajectories_per_page_with_step_cost(tmp_pa
         metrics[0]["mean_reward"],
         float(np.mean([record["reward"] for record in trajectories])),
     )
+
+
+def test_trained_checkpoint_loads_through_evaluate_cli(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    train_output = tmp_path / "train"
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            train_output,
+            extra=("--reward-mode", "paired", "--seed", "4", "--iterations", "1", "--smoke"),
+        )
+    )
+    assert result.returncode == 0, result.stderr
+
+    eval_output = tmp_path / "eval"
+    result = run_pyxis(
+        "evaluate",
+        "--manifest",
+        manifest,
+        "--prepared",
+        prepared,
+        "--split",
+        "train",
+        "--policy",
+        "checkpoint",
+        "--checkpoint",
+        train_output / "checkpoint_latest.pt",
+        "--reward-mode",
+        "paired",
+        "--max-steps",
+        "2",
+        "--preview-size",
+        "16",
+        "--output",
+        eval_output,
+    )
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads((eval_output / "report.json").read_text(encoding="utf-8"))
+    assert report["config"]["policy"] == "checkpoint"
+    assert report["config"]["checkpoint_format"] == "pyxis-visual-ppo-v1"
+    assert report["policies"][0]["name"] == "visual_actor_critic"
+    assert report["policies"][0]["num_pages"] == 1

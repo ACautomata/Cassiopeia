@@ -43,8 +43,12 @@ class VisualActorCritic(nn.Module):
     """CNN preview encoder + action-history/remaining-steps encoder -> actor/critic.
 
     The architecture is fully described by ``architecture()`` so a checkpoint
-    can be reloaded by evaluation without importing training code.
+    can be reloaded by evaluation without importing training code. It also
+    implements the evaluation ``Policy`` protocol (``act(observation, info)``).
     """
+
+    name = "visual_actor_critic"
+    needs_action_reports = False
 
     def __init__(
         self,
@@ -116,3 +120,7 @@ class VisualActorCritic(nn.Module):
         if deterministic:
             return int(torch.argmax(logits, dim=-1).item())
         return int(Categorical(logits=logits).sample().item())
+
+    def act(self, observation, info=None) -> int:
+        """Evaluation policy-protocol entry point (deterministic inference)."""
+        return self.select_action(observation, deterministic=True)
