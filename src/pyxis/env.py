@@ -9,11 +9,12 @@ from gymnasium import spaces
 from pyxis.adapters.degradation import BoundaryDegradationEstimator
 from pyxis.adapters.render import Cv2PageRenderer
 from pyxis.adapters.reward import PairedPageErrorMetric, UnpairedDegradationEstimator
+from pyxis.adapters.tools.curved import CurvedUnrollTool
 from pyxis.adapters.tools.flat import FlatRectificationTool
 from pyxis.core.actions import NUM_ACTIONS, RestorationAction
+from pyxis.core.data import Split
 from pyxis.core.page import PageState
 from pyxis.core.reward import PairedTerminalReward, UnpairedTerminalReward
-from pyxis.core.sample import PairedPageSample, UnpairedPageSample
 from pyxis.core.session import RestorationSession
 
 REWARD_MODES = ("paired", "unpaired")
@@ -32,7 +33,8 @@ class PyxisEnv:
     def __init__(
         self,
         *,
-        pages,
+        pages=None,
+        samples=None,
         mode: str = "train",
         max_steps: int = 5,
         preview_size: int = 64,
@@ -46,20 +48,32 @@ class PyxisEnv:
             raise ValueError(
                 f"unknown reward_mode {reward_mode!r}; expected one of {REWARD_MODES}"
             )
-        entries = tuple(pages)
-        if not entries:
-            raise ValueError("PyxisEnv requires at least one page")
+        if (pages is None) == (samples is None):
+            raise ValueError("PyxisEnv requires exactly one of pages or samples")
+        if samples is not None:
+            self.samples = tuple(samples)
+            if not self.samples:
+                raise ValueError("PyxisEnv requires at least one sample")
+            if mode == "train":
+                for sample in self.samples:
+                    if sample.split is Split.TEST or sample.frozen:
+                        raise ValueError(
+                            f"sample {sample.id!r} belongs to the frozen test split "
+                            "and cannot be used for training"
+                        )
+            entries = tuple(self.samples)
+        else:
+            self.samples = None
+            entries = tuple(pages)
+            if not entries:
+                raise ValueError("PyxisEnv requires at least one page")
+
         resolved_pages = []
         sample_references = []
-        has_paired_sample = False
         for entry in entries:
-            if isinstance(entry, PairedPageSample):
-                resolved_pages.append(entry.page)
-                sample_references.append(entry.reference)
-                has_paired_sample = True
-            elif isinstance(entry, UnpairedPageSample):
-                resolved_pages.append(entry.page)
-                sample_references.append(None)
+            if hasattr(entry, "image"):
+                resolved_pages.append(entry.image)
+                sample_references.append(getattr(entry, "reference", None))
             else:
                 resolved_pages.append(entry)
                 sample_references.append(None)
@@ -72,14 +86,10 @@ class PyxisEnv:
                 raise ValueError(
                     "unpaired reward mode does not accept clean reference pages"
                 )
-            if has_paired_sample:
-                raise ValueError(
-                    "unpaired reward mode does not accept paired samples with reference pages"
-                )
             self.references = None
         else:
             if references is not None:
-                if has_paired_sample:
+                if any(reference is not None for reference in sample_references):
                     raise ValueError(
                         "provide references either via samples or via references, not both"
                     )
@@ -102,6 +112,7 @@ class PyxisEnv:
         estimator = BoundaryDegradationEstimator()
         default_tools = {
             RestorationAction.FLAT: FlatRectificationTool(renderer, estimator),
+            RestorationAction.CURVED: CurvedUnrollTool(renderer, estimator),
         }
         if tools is not None:
             default_tools.update(tools)
@@ -145,6 +156,32 @@ class PyxisEnv:
         self.action_space = spaces.Discrete(NUM_ACTIONS)
         self.state: PageState | None = None
 
+    @classmethod
+    def from_prepared(
+        cls,
+        *,
+        manifest,
+        output_dir,
+        split: str = "train",
+        mode: str = "train",
+        max_steps: int = 5,
+        preview_size: int = 64,
+        reward_mode: str = "unpaired",
+        step_cost: float = 0.0,
+    ) -> "PyxisEnv":
+        """Build an env from a `pyxis prepare` output split."""
+        from pyxis.adapters.datasets import load_prepared_samples
+
+        samples = load_prepared_samples(manifest, output_dir, split)
+        return cls(
+            samples=samples,
+            mode=mode,
+            max_steps=max_steps,
+            preview_size=preview_size,
+            reward_mode=reward_mode,
+            step_cost=step_cost,
+        )
+
     def reset(self, *, page_index: int = 0):
         reference = (
             self.references[page_index] if self.references is not None else None
@@ -160,6 +197,17 @@ class PyxisEnv:
             "termination_reason": None,
             "final_page": final_page,
         }
+        if self.samples is not None:
+            sample = self.samples[page_index]
+            info.update(
+                {
+                    "sample_id": sample.id,
+                    "sample_kind": sample.kind.value,
+                    "sample_group": sample.group,
+                    "sample_split": sample.split.value,
+                    "sample_frozen": sample.frozen,
+                }
+            )
         return self._observation(state), info
 
     def step(self, action):

@@ -345,25 +345,56 @@ def test_unpaired_reward_does_not_reward_damage_or_meaningless_pixel_change(dama
 # ---------------------------------------------------------------------------
 
 
-def test_unpaired_sample_structurally_has_no_reference_page():
-    from pyxis.core.sample import PairedPageSample, UnpairedPageSample
+def _unpaired_sample(page, sample_id="unpaired-0"):
+    from pyxis.core.data import EntryKind, Split, UnpairedSample
 
+    return UnpairedSample(
+        id=sample_id,
+        kind=EntryKind.UNPAIRED,
+        group="group-0",
+        split=Split.TRAIN,
+        frozen=False,
+        image=page,
+        source="test",
+        license="test",
+        checksum="0" * 64,
+    )
+
+
+def _paired_sample(page, reference, sample_id="paired-0"):
+    from pyxis.core.data import EntryKind, PairedSample, Split
+
+    return PairedSample(
+        id=sample_id,
+        kind=EntryKind.PAIRED,
+        group="group-0",
+        split=Split.TRAIN,
+        frozen=False,
+        image=page,
+        reference=reference,
+        source="test",
+        license="test",
+        checksum="0" * 64,
+        reference_checksum="1" * 64,
+    )
+
+
+def test_unpaired_sample_structurally_has_no_reference_page():
     page = _flat_page()
-    sample = UnpairedPageSample(page=page)
+    sample = _unpaired_sample(page)
 
     assert not hasattr(sample, "reference")
     with pytest.raises(AttributeError):
         sample.reference
-    assert np.array_equal(sample.page, page)
+    assert np.array_equal(sample.image, page)
 
-    paired = PairedPageSample(page=page, reference=page)
+    paired = _paired_sample(page, page)
     assert np.array_equal(paired.reference, page)
 
 
-def test_unpaired_env_rejects_reference_bearing_inputs():
-    from pyxis.core.sample import PairedPageSample, UnpairedPageSample
-
+def test_unpaired_env_rejects_reference_argument_and_isolates_paired_sample():
     page = _flat_page()
+    reference = 255 - page
     with pytest.raises(ValueError):
         PyxisEnv(
             pages=[page],
@@ -371,43 +402,45 @@ def test_unpaired_env_rejects_reference_bearing_inputs():
             reward_mode="unpaired",
             preview_size=PREVIEW_SIZE,
         )
-    with pytest.raises(ValueError):
-        PyxisEnv(
-            pages=[PairedPageSample(page=page, reference=page)],
-            reward_mode="unpaired",
-            preview_size=PREVIEW_SIZE,
-        )
 
-    env = PyxisEnv(
-        pages=[UnpairedPageSample(page=page)],
+    env_paired_input = PyxisEnv(
+        pages=[_paired_sample(page, reference)],
         reward_mode="unpaired",
         preview_size=PREVIEW_SIZE,
     )
-    obs, info = env.reset()
-    assert env.observation_space.contains(obs)
-    assert "reference" not in info
+    env_unpaired_input = PyxisEnv(
+        pages=[_unpaired_sample(page)],
+        reward_mode="unpaired",
+        preview_size=PREVIEW_SIZE,
+    )
+    obs_a, info_a = env_paired_input.reset()
+    obs_b, info_b = env_unpaired_input.reset()
+    assert env_paired_input.observation_space.contains(obs_a)
+    assert "reference" not in info_a
+    _assert_obs_equal(obs_a, obs_b)
+    _assert_info_equal(info_a, info_b)
+    _, reward_a, _, _, info_a = env_paired_input.step("nop")
+    _, reward_b, _, _, info_b = env_unpaired_input.step("nop")
+    assert reward_a == reward_b
+    assert info_a["reward_components"] == info_b["reward_components"]
 
 
 def test_paired_env_requires_a_reference_page():
-    from pyxis.core.sample import UnpairedPageSample
-
     page = _flat_page()
     with pytest.raises(ValueError):
         PyxisEnv(pages=[page], reward_mode="paired", preview_size=PREVIEW_SIZE)
     with pytest.raises(ValueError):
         PyxisEnv(
-            pages=[UnpairedPageSample(page=page)],
+            pages=[_unpaired_sample(page)],
             reward_mode="paired",
             preview_size=PREVIEW_SIZE,
         )
 
 
 def test_paired_env_accepts_paired_sample_without_exposing_reference():
-    from pyxis.core.sample import PairedPageSample
-
     spec = generate_pages(family="homography", pages=1, seed=0, content="text")[0]
     env = PyxisEnv(
-        pages=[PairedPageSample(page=spec.image_rgb, reference=spec.source_rgb)],
+        samples=[_paired_sample(spec.image_rgb, spec.source_rgb)],
         mode="inference",
         max_steps=3,
         reward_mode="paired",
