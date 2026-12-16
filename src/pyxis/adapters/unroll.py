@@ -136,6 +136,24 @@ class _CylinderSampling:
         y = np.clip(y, yt, yb)
         return x - 0.5, y - 0.5
 
+    def forward_map(self, x, y):
+        x_arr = np.asarray(x, dtype=float)
+        y_arr = np.asarray(y, dtype=float)
+        u = np.interp(x_arr, self._x_lut, self._u_lut)
+        x_l, x_r = self._x_lut[0], self._x_lut[-1]
+        slope_l = (self._x_lut[1] - self._x_lut[0]) / (
+            self._u_lut[1] - self._u_lut[0]
+        )
+        slope_r = (self._x_lut[-1] - self._x_lut[-2]) / (
+            self._u_lut[-1] - self._u_lut[-2]
+        )
+        u = np.where(x_arr < x_l, self._u_lut[0] + (x_arr - x_l) / slope_l, u)
+        u = np.where(x_arr > x_r, self._u_lut[-1] + (x_arr - x_r) / slope_r, u)
+        h = self.model.image_height(u)
+        y_center = self.center_spline(x_arr)
+        v = ((y_arr - y_center) / h + 0.5) * float(self.height_out)
+        return u, v
+
 
 class _ConeSampling:
     def __init__(self, params: dict):
@@ -161,6 +179,11 @@ class _ConeSampling:
         v_clip = np.clip(v, self.inset, float(self.height_out) - self.inset)
         x, y = self.model.flat_to_image(u_clip, v_clip)
         return x - 0.5, y - 0.5
+
+    def forward_map(self, x, y):
+        return self.model.image_to_flat(
+            np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        )
 
 
 class _GeneralSampling:
@@ -198,6 +221,11 @@ class _GeneralSampling:
         y_bot = self.model.bottom_spline(x) - self.inset
         y = np.clip(y, y_top, y_bot)
         return x - 0.5, y - 0.5
+
+    def forward_map(self, x, y):
+        return self.model.image_to_flat(
+            np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        )
 
 
 def unroll_sampling(op: GeometryOp):

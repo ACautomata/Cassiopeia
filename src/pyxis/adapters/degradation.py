@@ -6,6 +6,8 @@ import math
 
 import numpy as np
 
+from cassiopeia.cues import CueResult, get_backend
+from cassiopeia.geom.crease import detect_crease_evidence
 from cassiopeia.geom.homography import detect_page_boundary, order_quad
 from cassiopeia.geom.unroll import extract_boundary_curves
 from pyxis.core.degradation import RemainingDegradation
@@ -20,7 +22,9 @@ class BoundaryDegradationEstimator:
       deviation from the output frame;
     * curved-surface deviation: relative sag and linear residual of the
       measured page height profile along the page width (vertical-ruling
-      curved pages have a non-constant height profile).
+      curved pages have a non-constant height profile);
+    * crease deviation: dual-evidence crease strength (in-page ridge plus
+      opposite text-line curvature signs across the ridge).
 
     A page with no detectable boundary/curves has no measurable geometric
     degradation.
@@ -28,6 +32,30 @@ class BoundaryDegradationEstimator:
 
     def __init__(self, config=None):
         self.config = config
+        self._cue_backend = None
+
+    def _cues(self, page_rgb: np.ndarray):
+        if self._cue_backend is None:
+            self._cue_backend = get_backend(cfg=self.config)
+        bgr = np.ascontiguousarray(np.asarray(page_rgb)[:, :, :3][:, :, ::-1])
+        try:
+            return self._cue_backend.extract(bgr, self.config)
+        except Exception:
+            return CueResult(backend=getattr(self._cue_backend, "name", "unknown"))
+
+    def crease_evidence(self, page_rgb: np.ndarray) -> float:
+        """Crease-specific geometric evidence (0 when no crease is detected)."""
+        rgb = np.asarray(page_rgb)
+        evidence = detect_crease_evidence(rgb, self._cues(rgb), self.config)
+        if not evidence.get("crease_detected"):
+            return 0.0
+        value = max(
+            abs(float(evidence.get("curvature_left", 0.0))),
+            abs(float(evidence.get("curvature_right", 0.0))),
+        )
+        if not math.isfinite(value):
+            return 0.0
+        return max(0.0, value)
 
     def curved_evidence(self, page_rgb: np.ndarray) -> float:
         """Relative curved-boundary evidence (0 when no boundary curves exist)."""
@@ -52,7 +80,8 @@ class BoundaryDegradationEstimator:
             diagonal = math.hypot(width, height)
             planar = float(np.mean(np.linalg.norm(quad - frame, axis=1)) / diagonal)
         curved = self.curved_evidence(rgb)
-        geometry = max(planar, curved)
+        crease = self.crease_evidence(rgb)
+        geometry = max(planar, curved, crease)
         if not math.isfinite(geometry):
             geometry = 0.0
         return RemainingDegradation(geometry=max(0.0, geometry))

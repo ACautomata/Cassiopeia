@@ -5,6 +5,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from pyxis.adapters.crease import crease_sampling
 from pyxis.adapters.unroll import unroll_sampling
 from pyxis.core.plan import GeometryOp, PhotometricOp, RestorationPlan
 
@@ -61,6 +62,9 @@ class Cv2PageRenderer:
                 map_x, map_y = _apply_homography(inv, map_x, map_y)
             elif op.kind == "unroll":
                 sampling = unroll_sampling(op)
+                map_x, map_y = sampling.index_map(map_x, map_y)
+            elif op.kind == "crease":
+                sampling = crease_sampling(op)
                 map_x, map_y = sampling.index_map(map_x, map_y)
             else:
                 raise ValueError(f"unknown geometry op kind {op.kind!r}")
