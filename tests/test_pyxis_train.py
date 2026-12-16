@@ -14,7 +14,6 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from pyxis.adapters.synthetic import write_synthetic_dataset
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
@@ -41,9 +40,18 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def write_synthetic_dataset(out, **options):
+    args = ["synthetic", "--output", out]
+    for key, value in options.items():
+        args.extend([f"--{key.replace('_', '-')}", value])
+    result = run_pyxis(*args)
+    assert result.returncode == 0, result.stderr
+    return Path(out) / "manifest.json"
+
+
 def make_paired_dataset(tmp_path, *, count=1, seed=0, geometry="homography"):
     data_dir = tmp_path / "data"
-    write_synthetic_dataset(
+    manifest = write_synthetic_dataset(
         data_dir,
         count=count,
         seed=seed,
@@ -54,7 +62,6 @@ def make_paired_dataset(tmp_path, *, count=1, seed=0, geometry="homography"):
         height=HEIGHT,
         split="train",
     )
-    manifest = data_dir / "manifest.json"
     prepared = tmp_path / "prepared"
     result = run_pyxis("prepare", "--manifest", manifest, "--output", prepared)
     assert result.returncode == 0, result.stderr
@@ -472,3 +479,106 @@ def test_trained_checkpoint_loads_through_evaluate_cli(tmp_path):
     assert report["config"]["checkpoint_format"] == "pyxis-visual-ppo-v1"
     assert report["policies"][0]["name"] == "visual_actor_critic"
     assert report["policies"][0]["num_pages"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Slice 4: policy type selection, baseline training and full tool reports
+# ---------------------------------------------------------------------------
+
+
+def test_train_supports_baseline_policy_type_and_records_full_tool_reports(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    output = tmp_path / "baseline_run"
+
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            output,
+            extra=(
+                "--reward-mode",
+                "paired",
+                "--policy",
+                "greedy",
+                "--seed",
+                "2",
+                "--iterations",
+                "1",
+            ),
+        )
+    )
+
+    assert result.returncode == 0, result.stderr
+    snapshot = json.loads((output / "config.json").read_text(encoding="utf-8"))
+    assert snapshot["config"]["policy_type"] == "greedy"
+
+    trajectories = read_jsonl(output / "trajectories.jsonl")
+    assert len(trajectories) == 1
+    record = trajectories[0]
+    assert len(record["tool_reports"]) == record["steps_used"]
+    for tool_report in record["tool_reports"]:
+        assert {
+            "action",
+            "status",
+            "reason",
+            "degradation_before",
+            "degradation_after",
+            "estimated_gain",
+        } <= set(tool_report)
+        assert {"geometry", "photometric", "content", "total"} <= set(
+            tool_report["degradation_before"]
+        )
+    assert len(record["step_costs"]) == record["steps_used"]
+
+    metrics = read_jsonl(output / "metrics.jsonl")
+    assert metrics[0]["iteration"] == 1
+    assert metrics[0]["mean_steps"] == 2.0
+
+    eval_output = tmp_path / "baseline_eval"
+    result = run_pyxis(
+        "evaluate",
+        "--manifest",
+        manifest,
+        "--prepared",
+        prepared,
+        "--split",
+        "train",
+        "--policy",
+        "checkpoint",
+        "--checkpoint",
+        output / "checkpoint_latest.pt",
+        "--reward-mode",
+        "paired",
+        "--max-steps",
+        "2",
+        "--preview-size",
+        "16",
+        "--output",
+        eval_output,
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads((eval_output / "report.json").read_text(encoding="utf-8"))
+    assert report["config"]["checkpoint_format"] == "pyxis-policy-v1"
+    assert report["policies"][0]["name"] == "greedy"
+
+
+def test_train_ppo_trajectories_record_tool_reports_and_step_costs(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    output = tmp_path / "ppo_tool_reports"
+
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            output,
+            extra=("--reward-mode", "paired", "--seed", "6", "--iterations", "1"),
+        )
+    )
+
+    assert result.returncode == 0, result.stderr
+    record = read_jsonl(output / "trajectories.jsonl")[0]
+    assert len(record["tool_reports"]) == record["steps_used"]
+    assert all(
+        item["reason"] and item["action"] for item in record["tool_reports"]
+    )
+    assert record["step_costs"] == [0.25, 0.25]

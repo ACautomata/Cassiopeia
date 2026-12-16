@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+import cv2
 import numpy as np
 import pytest
 
-from cassiopeia.synth import generate_pages
+from cassiopeia.synth import deform, generate_pages
 from cassiopeia.synth.page import render_flat_page
 from pyxis.env import PyxisEnv
 
@@ -169,8 +170,6 @@ def test_crease_composes_with_prior_geometry_plan_and_rebuilds_from_original():
 
 
 def test_crease_final_page_and_preview_rebuilt_from_original_and_plan():
-    import cv2
-
     page = _crease_page(0)
     env = _env(page)
     env.reset()
@@ -205,8 +204,6 @@ def test_flat_after_crease_converges_without_changing_plan():
 
 
 def _extreme_crease_page():
-    from cassiopeia.synth import deform
-
     width, height = 480, 640
     params = {
         "crease_u_ratio": 0.3,

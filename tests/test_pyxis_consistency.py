@@ -9,15 +9,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
-from pyxis.adapters.synthetic import generate_synthetic_pages
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
@@ -46,25 +47,46 @@ def sha256(path):
 
 def write_controlled_dataset(root, specs, *, unpaired=False, mismatched_reference=False):
     """Write a tiny controlled manifest with explicit per-page splits/groups."""
-    import numpy as np
-
     out = Path(root)
     entries = []
     for index, spec in enumerate(specs):
-        pages = generate_synthetic_pages(
-            count=1,
-            seed=int(spec.get("seed", index + 1)),
-            content=spec.get("content", "text"),
-            geometry=spec.get("geometry", "homography"),
-            photometric=spec.get("photometric", "none"),
-            width=WIDTH,
-            height=HEIGHT,
+        generated_dir = out / f"generated-{index}"
+        result = run_pyxis(
+            "synthetic",
+            "--output",
+            generated_dir,
+            "--count",
+            1,
+            "--seed",
+            int(spec.get("seed", index + 1)),
+            "--content",
+            spec.get("content", "text"),
+            "--geometry",
+            spec.get("geometry", "homography"),
+            "--photometric",
+            spec.get("photometric", "none"),
+            "--width",
+            int(spec.get("width", WIDTH)),
+            "--height",
+            int(spec.get("height", HEIGHT)),
         )
-        page = pages[0]
+        assert result.returncode == 0, result.stderr
+        generated_manifest = json.loads(
+            (generated_dir / "manifest.json").read_text(encoding="utf-8")
+        )
+        generated_entry = generated_manifest["entries"][0]
+        page_image = np.asarray(
+            Image.open(generated_dir / generated_entry["path"]).convert("RGB")
+        )
+        page_source = np.asarray(
+            Image.open(generated_dir / generated_entry["reference_path"]).convert(
+                "RGB"
+            )
+        )
         image_rel = f"images/page-{index}.png"
         image_path = out / image_rel
         image_path.parent.mkdir(parents=True, exist_ok=True)
-        Image.fromarray(page.image_rgb, mode="RGB").save(image_path)
+        Image.fromarray(page_image, mode="RGB").save(image_path)
         entry = {
             "id": spec.get("id", f"controlled-{index}"),
             "kind": "unpaired" if unpaired else "paired",
@@ -86,10 +108,10 @@ def write_controlled_dataset(root, specs, *, unpaired=False, mismatched_referenc
             if mismatched_reference:
                 rng = np.random.default_rng(9000 + index)
                 reference_rgb = rng.integers(
-                    0, 256, size=page.source_rgb.shape, dtype=np.uint8
+                    0, 256, size=page_source.shape, dtype=np.uint8
                 )
             else:
-                reference_rgb = page.source_rgb
+                reference_rgb = page_source
             Image.fromarray(reference_rgb, mode="RGB").save(reference_path)
             entry["reference_path"] = reference_rel
             entry["reference_checksum"] = sha256(reference_path)
@@ -275,8 +297,22 @@ def mismatched_reference_paired(tmp_path_factory):
     manifest = write_controlled_dataset(
         root / "data",
         [
-            {"id": "mismatch-a", "group": "mismatch-group-a", "split": "test", "seed": 51},
-            {"id": "mismatch-b", "group": "mismatch-group-b", "split": "test", "seed": 52},
+            {
+                "id": "mismatch-a",
+                "group": "mismatch-group-a",
+                "split": "test",
+                "seed": 51,
+                "width": 320,
+                "height": 420,
+            },
+            {
+                "id": "mismatch-b",
+                "group": "mismatch-group-b",
+                "split": "test",
+                "seed": 52,
+                "width": 320,
+                "height": 420,
+            },
         ],
         mismatched_reference=True,
     )
@@ -344,8 +380,6 @@ def test_consistency_rejects_non_frozen_or_unpaired_split_and_git_output(
         assert not (forbidden / "report.json").exists()
     finally:
         if forbidden.exists():
-            import shutil
-
             shutil.rmtree(forbidden)
 
 

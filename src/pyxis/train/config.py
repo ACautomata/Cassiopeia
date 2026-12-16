@@ -1,15 +1,20 @@
-"""Training configuration for the CleanRL-style Pyxis PPO loop."""
+"""Training configuration for the CleanRL-style Pyxis PPO loop and baselines."""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
 
 from pyxis.core.data import Split
-from pyxis.env import REWARD_MODES
+from pyxis.core.policy import BASELINE_POLICY_TYPES
+from pyxis.core.reward import RewardMode
+
+TRAIN_POLICY_TYPES = ("ppo", *BASELINE_POLICY_TYPES)
+REWARD_MODES = tuple(mode.value for mode in RewardMode)
 
 DEFAULT_TRAIN_SETTINGS = {
     "reward_mode": "paired",
     "split": "train",
+    "policy_type": "ppo",
     "seed": 0,
     "max_steps": 5,
     "preview_size": 64,
@@ -33,6 +38,7 @@ DEFAULT_TRAIN_SETTINGS = {
 RESUME_COMPAT_FIELDS = (
     "reward_mode",
     "split",
+    "policy_type",
     "seed",
     "max_steps",
     "preview_size",
@@ -58,6 +64,7 @@ class TrainConfig:
     output: str = ""
     reward_mode: str = "paired"
     split: str = "train"
+    policy_type: str = "ppo"
     seed: int = 0
     max_steps: int = 5
     preview_size: int = 64
@@ -96,6 +103,11 @@ class TrainConfig:
             )
         if self.split not in {split.value for split in Split}:
             raise ValueError(f"unknown split {self.split!r}")
+        if self.policy_type not in TRAIN_POLICY_TYPES:
+            raise ValueError(
+                f"unknown policy_type {self.policy_type!r}; expected one of "
+                f"{TRAIN_POLICY_TYPES}"
+            )
         for name in (
             "max_steps",
             "preview_size",

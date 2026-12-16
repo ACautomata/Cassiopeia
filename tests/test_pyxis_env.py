@@ -2,23 +2,74 @@
 
 from __future__ import annotations
 
-import numpy as np
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from functools import lru_cache
+from pathlib import Path
 
-from cassiopeia.synth import generate_pages
-from cassiopeia.synth.page import render_flat_page
+import cv2
+import numpy as np
+from PIL import Image
+
+from cassiopeia.geom.homography import detect_page_boundary, rectify_flat
 from pyxis.env import PyxisEnv
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
 PREVIEW_SIZE = 64
 MAX_STEPS = 4
 ACTIONS = ("nop", "flat", "curved", "crease", "photo")
 
 
+def _run_pyxis(*args):
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(SRC_DIR) + (
+        os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+    )
+    return subprocess.run(
+        [sys.executable, "-m", "pyxis", *[str(a) for a in args]],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+@lru_cache(maxsize=None)
+def _synthetic_page(geometry, content, seed, width, height):
+    out = Path(tempfile.mkdtemp(prefix="pyxis-env-page-"))
+    result = _run_pyxis(
+        "synthetic",
+        "--output",
+        out,
+        "--count",
+        1,
+        "--seed",
+        seed,
+        "--content",
+        content,
+        "--geometry",
+        geometry,
+        "--width",
+        width,
+        "--height",
+        height,
+    )
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    entry = manifest["entries"][0]
+    return np.array(Image.open(out / entry["path"]).convert("RGB"), dtype=np.uint8)
+
+
 def _flat_page(content="text", seed=0):
-    return render_flat_page(content, 320, 420, seed=seed)
+    return _synthetic_page("none", content, seed, 320, 420)
 
 
 def _perspective_page(seed=0, content="text"):
-    return generate_pages(family="homography", pages=1, seed=seed, content=content)[0].image_rgb
+    return _synthetic_page("homography", content, seed, 480, 640)
 
 
 def _env(page=None, *, mode="train", max_steps=MAX_STEPS):
@@ -250,9 +301,6 @@ def test_flat_not_applicable_on_page_without_detectable_boundary():
 
 
 def test_final_page_and_preview_are_rebuilt_from_original_and_plan():
-    import cv2
-
-    from cassiopeia.geom.homography import detect_page_boundary, rectify_flat
 
     page = _perspective_page()
     env = _env(page, mode="train", max_steps=4)
@@ -274,7 +322,7 @@ def test_final_page_and_preview_are_rebuilt_from_original_and_plan():
 
 
 def test_flat_not_applicable_on_curved_page_boundary():
-    page = generate_pages(family="cylinder", pages=1, seed=0, content="text")[0].image_rgb
+    page = _synthetic_page("cylinder", "text", 0, 480, 640)
     env = _env(page, mode="train", max_steps=4)
     env.reset()
 

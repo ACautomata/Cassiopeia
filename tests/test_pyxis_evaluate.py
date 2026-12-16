@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
+from PIL import Image
 
-from pyxis.adapters.synthetic import write_synthetic_dataset
+from cassiopeia.synth.page import render_flat_page
+from pyxis.env import PyxisEnv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
@@ -35,23 +40,23 @@ def run_pyxis(*args, cwd=None):
 def prepared_paired(tmp_path_factory):
     """A tiny paired synthetic dataset prepared into deterministic splits."""
     root = tmp_path_factory.mktemp("paired_data")
-    dataset = write_synthetic_dataset(
+    manifest = write_synthetic_dataset(
         root / "data",
         count=2,
         seed=7,
         content="text",
         geometry="homography",
         photometric="none",
-        width=160,
-        height=200,
+        width=320,
+        height=420,
         split="val",
     )
     prepared = root / "prepared"
     result = run_pyxis(
-        "prepare", "--manifest", dataset.manifest_path, "--output", prepared
+        "prepare", "--manifest", manifest, "--output", prepared
     )
     assert result.returncode == 0, result.stderr
-    return dataset.manifest_path, prepared
+    return manifest, prepared
 
 
 def evaluate_args(manifest, prepared, output, **overrides):
@@ -78,6 +83,15 @@ def evaluate_args(manifest, prepared, output, **overrides):
 
 def load_report(output):
     return json.loads((Path(output) / "report.json").read_text(encoding="utf-8"))
+
+
+def write_synthetic_dataset(out, **options):
+    args = ["synthetic", "--output", out]
+    for key, value in options.items():
+        args.extend([f"--{key.replace('_', '-')}", value])
+    result = run_pyxis(*args)
+    assert result.returncode == 0, result.stderr
+    return Path(out) / "manifest.json"
 
 
 # ---------------------------------------------------------------------------
@@ -193,7 +207,7 @@ def test_evaluate_random_baseline_is_seeded_and_obeys_inference_termination(
 @pytest.fixture(scope="module")
 def prepared_clean(tmp_path_factory):
     root = tmp_path_factory.mktemp("clean_data")
-    dataset = write_synthetic_dataset(
+    manifest = write_synthetic_dataset(
         root / "data",
         count=1,
         seed=3,
@@ -206,10 +220,10 @@ def prepared_clean(tmp_path_factory):
     )
     prepared = root / "prepared"
     result = run_pyxis(
-        "prepare", "--manifest", dataset.manifest_path, "--output", prepared
+        "prepare", "--manifest", manifest, "--output", prepared
     )
     assert result.returncode == 0, result.stderr
-    return dataset.manifest_path, prepared
+    return manifest, prepared
 
 
 def test_evaluate_greedy_picks_reported_improvement_then_stops_with_nop(
@@ -370,7 +384,7 @@ def test_evaluate_unpaired_mode_on_paired_split_still_reports_consistency(
 @pytest.fixture(scope="module")
 def prepared_unpaired(tmp_path_factory):
     root = tmp_path_factory.mktemp("unpaired_data")
-    dataset = write_synthetic_dataset(
+    manifest = write_synthetic_dataset(
         root / "data",
         count=1,
         seed=5,
@@ -381,18 +395,18 @@ def prepared_unpaired(tmp_path_factory):
         height=200,
         split="val",
     )
-    payload = json.loads(dataset.manifest_path.read_text(encoding="utf-8"))
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
     for entry in payload["entries"]:
         entry["kind"] = "unpaired"
         entry.pop("reference_path", None)
         entry.pop("reference_checksum", None)
-    dataset.manifest_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    manifest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     prepared = root / "prepared"
     result = run_pyxis(
-        "prepare", "--manifest", dataset.manifest_path, "--output", prepared
+        "prepare", "--manifest", manifest, "--output", prepared
     )
     assert result.returncode == 0, result.stderr
-    return dataset.manifest_path, prepared
+    return manifest, prepared
 
 
 def test_evaluate_unpaired_split_reports_consistency_unavailable(
@@ -422,12 +436,6 @@ def test_evaluate_unpaired_split_reports_consistency_unavailable(
 def test_greedy_actions_do_not_depend_on_clean_reference_pages(
     prepared_paired, tmp_path
 ):
-    import hashlib
-    import shutil
-
-    import numpy as np
-    from PIL import Image
-
     manifest, prepared = prepared_paired
     data_dir = Path(manifest).parent
     altered_dir = tmp_path / "altered_data"
@@ -593,15 +601,10 @@ def test_evaluate_refuses_output_inside_git_repository(prepared_paired):
         assert not (forbidden / "report.json").exists()
     finally:
         if forbidden.exists():
-            import shutil
-
             shutil.rmtree(forbidden)
 
 
 def test_env_action_reports_expose_public_reports_without_mutating_state():
-    from cassiopeia.synth.page import render_flat_page
-    from pyxis.env import PyxisEnv
-
     page = render_flat_page("text", 160, 200, seed=0)
     env = PyxisEnv(pages=[page], mode="inference", max_steps=4, preview_size=64)
     env.reset()

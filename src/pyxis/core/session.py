@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Mapping
 
 import numpy as np
@@ -12,10 +13,18 @@ from pyxis.core.degradation import RemainingDegradation
 from pyxis.core.page import PageState
 from pyxis.core.plan import RestorationPlan
 from pyxis.core.render import PageRenderer
-from pyxis.core.reward import RewardBreakdown, TerminalReward, ZeroTerminalReward
-from pyxis.core.tools import RestorationTool, ToolReport, UnavailableTool
+from pyxis.core.reward import RewardBreakdown, TerminalReward
+from pyxis.core.tools import RestorationTool, ToolReport
 
-MODES = ("train", "inference")
+
+class SessionMode(str, Enum):
+    """Execution mode: training keeps nop as a non-terminal step; inference ends."""
+
+    TRAIN = "train"
+    INFERENCE = "inference"
+
+
+MODES = tuple(mode.value for mode in SessionMode)
 
 
 @dataclass(frozen=True)
@@ -37,21 +46,31 @@ class RestorationSession:
         self,
         *,
         renderer: PageRenderer,
+        reward: TerminalReward,
         tools: Mapping[RestorationAction, RestorationTool] | None = None,
         max_steps: int = 5,
-        mode: str = "train",
-        reward: TerminalReward | None = None,
+        mode: str = SessionMode.TRAIN.value,
     ):
-        if mode not in MODES:
-            raise ValueError(f"unknown mode {mode!r}; expected one of {MODES}")
+        try:
+            resolved_mode = SessionMode(mode)
+        except ValueError:
+            raise ValueError(
+                f"unknown mode {mode!r}; expected one of {MODES}"
+            ) from None
         if int(max_steps) <= 0:
             raise ValueError("max_steps must be positive")
         self.renderer = renderer
         self.tools = dict(tools or {})
         self.max_steps = int(max_steps)
-        self.mode = mode
-        self.reward = reward if reward is not None else ZeroTerminalReward()
+        self.mode = resolved_mode
+        self.reward = reward
         self._reference: np.ndarray | None = None
+
+    def _tool_for(self, action: RestorationAction) -> RestorationTool:
+        tool = self.tools.get(action)
+        if tool is None:
+            raise ValueError(f"no restoration tool registered for action {action.label!r}")
+        return tool
 
     def reset(
         self,
@@ -103,8 +122,7 @@ class RestorationSession:
             RestorationAction.CREASE,
             RestorationAction.PHOTO,
         ):
-            tool = self.tools.get(action) or UnavailableTool(action)
-            report = tool.apply(state).report
+            report = self._tool_for(action).apply(state).report
             gain = float(
                 report.degradation_before.total - report.degradation_after.total
             )
@@ -128,11 +146,10 @@ class RestorationSession:
                 degradation_before=deg,
                 degradation_after=deg,
             )
-            terminated = self.mode == "inference"
+            terminated = self.mode is SessionMode.INFERENCE
             termination_reason = "nop" if terminated else None
         else:
-            tool = self.tools.get(action) or UnavailableTool(action)
-            outcome = tool.apply(state)
+            outcome = self._tool_for(action).apply(state)
             plan = outcome.plan
             if plan != state.plan:
                 final = self.renderer.render(state.original, plan)

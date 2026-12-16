@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ import numpy as np
 import pytest
 from PIL import Image
 from pdf_helpers import add_raster_page, save_pdf
+from pyxis.env import PyxisEnv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
@@ -280,8 +282,6 @@ def test_prepare_refuses_output_inside_git_repo_without_ignore(tmp_path):
         assert not output.exists()
     finally:
         if output.exists():
-            import shutil
-
             shutil.rmtree(output)
 
 
@@ -378,25 +378,40 @@ def _env_manifest(tmp_path):
 
 
 def test_env_from_prepared_loads_all_entry_kinds_and_isolates_unpaired_types(tmp_path):
-    from pyxis.env import PyxisEnv
-
     manifest, output = _env_manifest(tmp_path)
+
+    # Unpaired reward mode rejects any data entry carrying a clean reference
+    # page at the interface layer, even when the entry is mixed into a split.
+    with pytest.raises(ValueError, match="reference"):
+        PyxisEnv.from_prepared(
+            manifest=manifest, output_dir=output, split="train", mode="train", max_steps=3
+        )
+
+    entries = json.loads(Path(manifest).read_text(encoding="utf-8"))["entries"]
+    unpaired_entries = [entry for entry in entries if entry["kind"] != "paired"]
+    unpaired_manifest = write_manifest(tmp_path, unpaired_entries)
+    result, unpaired_output = prepare(
+        tmp_path, unpaired_entries, output_name="unpaired_prepared"
+    )
+    assert result.returncode == 0, result.stderr
     env = PyxisEnv.from_prepared(
-        manifest=manifest, output_dir=output, split="train", mode="train", max_steps=3
+        manifest=unpaired_manifest,
+        output_dir=unpaired_output,
+        split="train",
+        mode="train",
+        max_steps=3,
     )
 
     by_id = {sample.id: sample for sample in env.samples}
     assert set(by_id) == {
-        "paired-train",
         "unpaired-train",
         "pdf-train#page0",
         "pdf-train#page1",
     }
-    assert hasattr(by_id["paired-train"], "reference")
-    for unpaired_id in ("unpaired-train", "pdf-train#page0", "pdf-train#page1"):
-        assert not hasattr(by_id[unpaired_id], "reference")
-        assert by_id[unpaired_id].kind.value in {"unpaired", "pdf"}
-        assert by_id[unpaired_id].split.value == "train"
+    for unpaired_id, sample in by_id.items():
+        assert not hasattr(sample, "reference")
+        assert sample.kind.value in {"unpaired", "pdf"}
+        assert sample.split.value == "train"
 
     for index, sample in enumerate(env.samples):
         obs, info = env.reset(page_index=index)
@@ -405,19 +420,9 @@ def test_env_from_prepared_loads_all_entry_kinds_and_isolates_unpaired_types(tmp
         assert info["sample_group"] == sample.group
         assert info["sample_split"] == "train"
         assert "reference" not in info
-        if sample.kind.value == "paired":
-            reference = sample.reference
-            assert not any(
-                isinstance(value, np.ndarray)
-                and value.shape == reference.shape
-                and np.array_equal(value, reference)
-                for value in info.values()
-            )
 
 
 def test_env_train_mode_rejects_frozen_test_split_but_inference_allows_it(tmp_path):
-    from pyxis.env import PyxisEnv
-
     manifest, output = _env_manifest(tmp_path)
 
     with pytest.raises(ValueError, match="test"):
@@ -426,7 +431,12 @@ def test_env_train_mode_rejects_frozen_test_split_but_inference_allows_it(tmp_pa
         )
 
     env = PyxisEnv.from_prepared(
-        manifest=manifest, output_dir=output, split="test", mode="inference", max_steps=3
+        manifest=manifest,
+        output_dir=output,
+        split="test",
+        mode="inference",
+        reward_mode="paired",
+        max_steps=3,
     )
     assert [sample.id for sample in env.samples] == ["paired-test"]
     assert env.samples[0].frozen is True

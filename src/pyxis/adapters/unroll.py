@@ -7,92 +7,81 @@ model and reconstructs the output->input sampling map when rendering.
 
 from __future__ import annotations
 
-import math
-from types import SimpleNamespace
-
 import numpy as np
 from scipy.interpolate import CubicSpline
 
 from cassiopeia.geom.models import ConeModel, GeneralModel
 from cassiopeia.geom.unroll import CylinderModel
+from pyxis.adapters.curves import BoundaryCurveSplines
 from pyxis.core.plan import GeometryOp
 
 
-def _curve_splines(xs, y_top, y_bottom):
-    xs = np.asarray(xs, dtype=float)
-    y_top = np.asarray(y_top, dtype=float)
-    y_bottom = np.asarray(y_bottom, dtype=float)
-    return SimpleNamespace(
-        xs=xs,
-        y_top=y_top,
-        y_bottom=y_bottom,
-        top_spline=CubicSpline(xs, y_top, extrapolate=True),
-        bottom_spline=CubicSpline(xs, y_bottom, extrapolate=True),
-        center_spline=CubicSpline(xs, 0.5 * (y_top + y_bottom), extrapolate=True),
-    )
+class UnrollOpBuilder:
+    """Serialize a fitted surface model and boundary curves into a plan op."""
+
+    def build(
+        self,
+        model_name: str,
+        model,
+        curves,
+        width_out: int,
+        height_out: int,
+        inset_px: float = 0.5,
+    ) -> GeometryOp:
+        params = {
+            "width_out": int(width_out),
+            "height_out": int(height_out),
+            "inset_px": float(inset_px),
+        }
+        if model_name == "cylinder":
+            params.update(
+                {
+                    "cx": float(model.cx),
+                    "focal": float(model.focal),
+                    "depth": float(model.depth),
+                    "radius": float(model.radius),
+                    "width_flat": float(model.width_flat),
+                    "height_flat": float(model.height_flat),
+                    "xs": np.asarray(curves.xs, dtype=float),
+                    "y_top": np.asarray(curves.y_top, dtype=float),
+                    "y_bottom": np.asarray(curves.y_bottom, dtype=float),
+                }
+            )
+        elif model_name == "cone":
+            params.update(
+                {
+                    "apex_img_x": float(model.apex_img_x),
+                    "apex_img_y": float(model.apex_img_y),
+                    "sin_alpha": float(model.sin_alpha),
+                    "apex_flat_x": float(model.apex_flat_x),
+                    "apex_flat_y": float(model.apex_flat_y),
+                    "k": float(model.k),
+                }
+            )
+        elif model_name == "general_developable":
+            x_grid = np.asarray(model.x_grid, dtype=float)
+            params.update(
+                {
+                    "x_grid": x_grid,
+                    "u_curve": np.asarray(model.u_curve, dtype=float),
+                    "height_vals": np.asarray(model.height_spline(x_grid), dtype=float),
+                    "xs": np.asarray(curves.xs, dtype=float),
+                    "y_top": np.asarray(curves.y_top, dtype=float),
+                    "y_bottom": np.asarray(curves.y_bottom, dtype=float),
+                    "x_left": float(model.x_left),
+                    "x_right": float(model.x_right),
+                    "center_x": float(model.center_x),
+                    "depth_scale": float(model.depth_scale),
+                }
+            )
+        else:
+            raise ValueError(f"unknown surface model {model_name!r}")
+        return GeometryOp.unroll(model_name, params)
 
 
-def build_unroll_op(
-    model_name: str,
-    model,
-    curves,
-    width_out: int,
-    height_out: int,
-    inset_px: float = 0.5,
-) -> GeometryOp:
-    """Serialize a fitted surface model + boundary curves into a plan op."""
-    params = {
-        "width_out": int(width_out),
-        "height_out": int(height_out),
-        "inset_px": float(inset_px),
-    }
-    if model_name == "cylinder":
-        params.update(
-            {
-                "cx": float(model.cx),
-                "focal": float(model.focal),
-                "depth": float(model.depth),
-                "radius": float(model.radius),
-                "width_flat": float(model.width_flat),
-                "height_flat": float(model.height_flat),
-                "xs": np.asarray(curves.xs, dtype=float),
-                "y_top": np.asarray(curves.y_top, dtype=float),
-                "y_bottom": np.asarray(curves.y_bottom, dtype=float),
-            }
-        )
-    elif model_name == "cone":
-        params.update(
-            {
-                "apex_img_x": float(model.apex_img_x),
-                "apex_img_y": float(model.apex_img_y),
-                "sin_alpha": float(model.sin_alpha),
-                "apex_flat_x": float(model.apex_flat_x),
-                "apex_flat_y": float(model.apex_flat_y),
-                "k": float(model.k),
-            }
-        )
-    elif model_name == "general_developable":
-        x_grid = np.asarray(model.x_grid, dtype=float)
-        params.update(
-            {
-                "x_grid": x_grid,
-                "u_curve": np.asarray(model.u_curve, dtype=float),
-                "height_vals": np.asarray(model.height_spline(x_grid), dtype=float),
-                "xs": np.asarray(curves.xs, dtype=float),
-                "y_top": np.asarray(curves.y_top, dtype=float),
-                "y_bottom": np.asarray(curves.y_bottom, dtype=float),
-                "x_left": float(model.x_left),
-                "x_right": float(model.x_right),
-                "center_x": float(model.center_x),
-                "depth_scale": float(model.depth_scale),
-            }
-        )
-    else:
-        raise ValueError(f"unknown surface model {model_name!r}")
-    return GeometryOp.unroll(model_name, params)
+class CylinderSampling:
+    """Output->input sampling map for a cylinder unroll op."""
 
-
-class _CylinderSampling:
     def __init__(self, params: dict):
         self.model = CylinderModel(
             cx=params["cx"],
@@ -105,7 +94,9 @@ class _CylinderSampling:
             fit_rms_normalized=0.0,
             n_samples=0,
         )
-        curves = _curve_splines(params["xs"], params["y_top"], params["y_bottom"])
+        curves = BoundaryCurveSplines(
+            params["xs"], params["y_top"], params["y_bottom"]
+        )
         self.center_spline = curves.center_spline
         self.top_spline = curves.top_spline
         self.bottom_spline = curves.bottom_spline
@@ -155,7 +146,9 @@ class _CylinderSampling:
         return u, v
 
 
-class _ConeSampling:
+class ConeSampling:
+    """Output->input sampling map for a cone unroll op."""
+
     def __init__(self, params: dict):
         self.model = ConeModel(
             apex_img_x=params["apex_img_x"],
@@ -186,10 +179,14 @@ class _ConeSampling:
         )
 
 
-class _GeneralSampling:
+class GeneralDevelopableSampling:
+    """Output->input sampling map for a general developable unroll op."""
+
     def __init__(self, params: dict):
         x_grid = np.asarray(params["x_grid"], dtype=float)
-        curves = _curve_splines(params["xs"], params["y_top"], params["y_bottom"])
+        curves = BoundaryCurveSplines(
+            params["xs"], params["y_top"], params["y_bottom"]
+        )
         self.model = GeneralModel(
             x_grid=x_grid,
             u_curve=np.asarray(params["u_curve"], dtype=float),
@@ -228,40 +225,43 @@ class _GeneralSampling:
         )
 
 
-def unroll_sampling(op: GeometryOp):
-    """Reconstruct the output->input sampling map for an unroll plan op."""
-    params = op.params_dict()
-    model_name = params.get("model")
-    if model_name == "cylinder":
-        return _CylinderSampling(params)
-    if model_name == "cone":
-        return _ConeSampling(params)
-    if model_name == "general_developable":
-        return _GeneralSampling(params)
-    raise ValueError(f"unknown unroll model {model_name!r}")
+class UnrollSampling:
+    """Reconstruct and validate output->input sampling maps for unroll ops."""
 
+    @staticmethod
+    def from_op(op: GeometryOp):
+        params = op.params_dict()
+        model_name = params.get("model")
+        if model_name == "cylinder":
+            return CylinderSampling(params)
+        if model_name == "cone":
+            return ConeSampling(params)
+        if model_name == "general_developable":
+            return GeneralDevelopableSampling(params)
+        raise ValueError(f"unknown unroll model {model_name!r}")
 
-def unroll_params_valid(op: GeometryOp) -> bool:
-    """Check that an unroll op defines a finite, non-folding sampling map."""
-    try:
-        sampling = unroll_sampling(op)
-    except Exception:
-        return False
-    width = int(op.params_dict()["width_out"])
-    height = int(op.params_dict()["height_out"])
-    if width <= 0 or height <= 0:
-        return False
-    cols = np.linspace(0.0, width - 1.0, 32)
-    rows = np.linspace(0.0, height - 1.0, 32)
-    map_x, map_y = np.meshgrid(cols, rows)
-    try:
-        sx, sy = sampling.index_map(map_x, map_y)
-    except Exception:
-        return False
-    if not (np.all(np.isfinite(sx)) and np.all(np.isfinite(sy))):
-        return False
-    # Horizontal ordering must not fold: along each row, sampling x should be
-    # non-decreasing (allowing tiny numerical slack).
-    if np.any(np.diff(sx, axis=1) < -1e-3):
-        return False
-    return True
+    @classmethod
+    def params_valid(cls, op: GeometryOp) -> bool:
+        """Check that an unroll op defines a finite, non-folding sampling map."""
+        try:
+            sampling = cls.from_op(op)
+        except Exception:
+            return False
+        width = int(op.params_dict()["width_out"])
+        height = int(op.params_dict()["height_out"])
+        if width <= 0 or height <= 0:
+            return False
+        cols = np.linspace(0.0, width - 1.0, 32)
+        rows = np.linspace(0.0, height - 1.0, 32)
+        map_x, map_y = np.meshgrid(cols, rows)
+        try:
+            sx, sy = sampling.index_map(map_x, map_y)
+        except Exception:
+            return False
+        if not (np.all(np.isfinite(sx)) and np.all(np.isfinite(sy))):
+            return False
+        # Horizontal ordering must not fold: along each row, sampling x should be
+        # non-decreasing (allowing tiny numerical slack).
+        if np.any(np.diff(sx, axis=1) < -1e-3):
+            return False
+        return True

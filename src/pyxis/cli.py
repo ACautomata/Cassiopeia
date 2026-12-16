@@ -3,22 +3,30 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 
 from pyxis.adapters.consistency import (
     DEFAULT_CONSISTENCY_POLICIES,
     DEFAULT_MIN_SPEARMAN,
-    run_consistency_validation,
+    ConsistencyValidator,
 )
-from pyxis.adapters.datasets import prepare_dataset
-from pyxis.adapters.evaluation import POLICY_CHOICES, evaluate_dataset
-from pyxis.adapters.experiment import run_dual_mode_experiment
-from pyxis.adapters.packaging import package_experiment_records
+from pyxis.adapters.datasets import DatasetPreparer
+from pyxis.adapters.evaluation import POLICY_CHOICES, DatasetEvaluator
+from pyxis.adapters.experiment import DualModeExperimentRunner
+from pyxis.adapters.packaging import ReleaseArchivePackager
+from pyxis.adapters.sources import RealSourceCatalog
+from pyxis.adapters.storage import AtomicFileWriter
+from pyxis.adapters.synthetic import SyntheticDatasetWriter
 from pyxis.core.data import DataError
 from pyxis.env import REWARD_MODES
-from pyxis.policies.checkpoint import load_checkpoint
-from pyxis.train.config import DEFAULT_TRAIN_SETTINGS, TrainConfig
-from pyxis.train.runner import run_training
+from pyxis.policies.checkpoint import PolicyCheckpointStore
+from pyxis.train.config import (
+    DEFAULT_TRAIN_SETTINGS,
+    TRAIN_POLICY_TYPES,
+    TrainConfig,
+)
+from pyxis.train.runner import TrainingRunner
 
 _TRAIN_OPTION_FIELDS = (
     "manifest",
@@ -26,6 +34,7 @@ _TRAIN_OPTION_FIELDS = (
     "output",
     "reward_mode",
     "split",
+    "policy_type",
     "seed",
     "max_steps",
     "preview_size",
@@ -45,341 +54,439 @@ _TRAIN_OPTION_FIELDS = (
 )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="pyxis",
-        description="Pyxis: sequential page-restoration agent.",
-    )
-    subparsers = parser.add_subparsers(dest="command", required=True)
+class PyxisArgumentParser:
+    """Build the argparse parser for the Pyxis CLI."""
 
-    prepare = subparsers.add_parser(
-        "prepare", help="Validate a data manifest and write deterministic splits"
-    )
-    prepare.add_argument("--manifest", required=True, help="Data manifest JSON")
-    prepare.add_argument("--output", required=True, help="Output directory (outside git)")
-
-    evaluate = subparsers.add_parser(
-        "evaluate",
-        help="Evaluate a baseline or checkpoint policy in inference mode",
-    )
-    evaluate.add_argument("--manifest", required=True, help="Data manifest JSON")
-    evaluate.add_argument(
-        "--prepared", required=True, help="Output directory from `pyxis prepare`"
-    )
-    evaluate.add_argument(
-        "--split", default="test", choices=("train", "val", "test"), help="Split to evaluate"
-    )
-    evaluate.add_argument(
-        "--policy",
-        default="fixed_order",
-        choices=POLICY_CHOICES,
-        help="Policy to evaluate (checkpoint loads --checkpoint)",
-    )
-    evaluate.add_argument("--checkpoint", default=None, help="Policy checkpoint path")
-    evaluate.add_argument(
-        "--reward-mode",
-        default="unpaired",
-        choices=REWARD_MODES,
-        help="Terminal reward mode",
-    )
-    evaluate.add_argument("--max-steps", type=int, default=5, help="Maximum rollout steps")
-    evaluate.add_argument(
-        "--step-cost", type=float, default=0.0, help="Cost charged per action"
-    )
-    evaluate.add_argument("--seed", type=int, default=0, help="Random seed")
-    evaluate.add_argument(
-        "--preview-size", type=int, default=64, help="Policy observation preview size"
-    )
-    evaluate.add_argument(
-        "--output", required=True, help="Output directory for JSON/Markdown reports (outside git)"
-    )
-
-    train = subparsers.add_parser(
-        "train", help="Run the CleanRL-style PPO training loop"
-    )
-    train.add_argument("--manifest", default=None, help="Data manifest JSON")
-    train.add_argument("--prepared", default=None, help="Prepared splits directory")
-    train.add_argument("--output", default=None, help="Output directory (outside git)")
-    train.add_argument(
-        "--reward-mode",
-        dest="reward_mode",
-        choices=REWARD_MODES,
-        default=None,
-        help="Terminal reward mode",
-    )
-    train.add_argument("--split", default=None, help="Data split (train/val/test)")
-    train.add_argument("--seed", type=int, default=None, help="Random seed")
-    train.add_argument("--max-steps", dest="max_steps", type=int, default=None)
-    train.add_argument("--preview-size", dest="preview_size", type=int, default=None)
-    train.add_argument("--step-cost", dest="step_cost", type=float, default=None)
-    train.add_argument("--gamma", type=float, default=None)
-    train.add_argument("--gae-lambda", dest="gae_lambda", type=float, default=None)
-    train.add_argument(
-        "--learning-rate", dest="learning_rate", type=float, default=None
-    )
-    train.add_argument("--clip-coef", dest="clip_coef", type=float, default=None)
-    train.add_argument("--ent-coef", dest="ent_coef", type=float, default=None)
-    train.add_argument("--vf-coef", dest="vf_coef", type=float, default=None)
-    train.add_argument(
-        "--max-grad-norm", dest="max_grad_norm", type=float, default=None
-    )
-    train.add_argument(
-        "--update-epochs", dest="update_epochs", type=int, default=None
-    )
-    train.add_argument(
-        "--num-minibatches", dest="num_minibatches", type=int, default=None
-    )
-    train.add_argument(
-        "--pages-per-iteration", dest="pages_per_iteration", type=int, default=None
-    )
-    train.add_argument("--iterations", type=int, default=None)
-    train.add_argument("--hidden-dim", dest="hidden_dim", type=int, default=None)
-    train.add_argument(
-        "--resume", default=None, help="Checkpoint to resume training from"
-    )
-    train.add_argument(
-        "--smoke",
-        action="store_true",
-        help="Mark the run as an end-to-end smoke run in the report",
-    )
-
-    consistency = subparsers.add_parser(
-        "consistency",
-        help="Validate unpaired proxy vs paired ground-truth ranking on frozen pages",
-    )
-    consistency.add_argument("--manifest", required=True, help="Data manifest JSON")
-    consistency.add_argument(
-        "--prepared", required=True, help="Output directory from `pyxis prepare`"
-    )
-    consistency.add_argument(
-        "--split",
-        default="test",
-        choices=("train", "val", "test"),
-        help="Frozen paired split to validate",
-    )
-    consistency.add_argument(
-        "--policies",
-        default=",".join(DEFAULT_CONSISTENCY_POLICIES),
-        help="Comma-separated baseline policies to include as candidates",
-    )
-    consistency.add_argument(
-        "--checkpoint",
-        action="append",
-        default=None,
-        help="Checkpoint to include as a candidate (repeatable)",
-    )
-    consistency.add_argument(
-        "--max-steps", dest="max_steps", type=int, default=5
-    )
-    consistency.add_argument(
-        "--preview-size", dest="preview_size", type=int, default=64
-    )
-    consistency.add_argument("--seed", type=int, default=0)
-    consistency.add_argument(
-        "--min-spearman",
-        dest="min_spearman",
-        type=float,
-        default=DEFAULT_MIN_SPEARMAN,
-        help="Minimum overall Spearman correlation for a consistent verdict",
-    )
-    consistency.add_argument(
-        "--output", required=True, help="Output directory for JSON/Markdown reports (outside git)"
-    )
-
-    experiment = subparsers.add_parser(
-        "experiment",
-        help="Run paired and unpaired training/evaluation and close both reports",
-    )
-    experiment.add_argument("--paired-manifest", dest="paired_manifest", required=True)
-    experiment.add_argument("--paired-prepared", dest="paired_prepared", required=True)
-    experiment.add_argument(
-        "--unpaired-manifest", dest="unpaired_manifest", required=True
-    )
-    experiment.add_argument(
-        "--unpaired-prepared", dest="unpaired_prepared", required=True
-    )
-    experiment.add_argument(
-        "--consistency-manifest", dest="consistency_manifest", required=True
-    )
-    experiment.add_argument(
-        "--consistency-prepared", dest="consistency_prepared", required=True
-    )
-    experiment.add_argument("--output", required=True)
-    experiment.add_argument("--seed", type=int, default=0)
-    experiment.add_argument("--iterations", type=int, default=1)
-    experiment.add_argument("--max-steps", dest="max_steps", type=int, default=5)
-    experiment.add_argument(
-        "--preview-size", dest="preview_size", type=int, default=64
-    )
-    experiment.add_argument("--hidden-dim", dest="hidden_dim", type=int, default=64)
-    experiment.add_argument(
-        "--pages-per-iteration", dest="pages_per_iteration", type=int, default=1
-    )
-    experiment.add_argument(
-        "--update-epochs", dest="update_epochs", type=int, default=1
-    )
-    experiment.add_argument(
-        "--step-cost", dest="step_cost", type=float, default=0.0
-    )
-    experiment.add_argument("--eval-split", dest="eval_split", default="val")
-    experiment.add_argument(
-        "--consistency-split", dest="consistency_split", default="test"
-    )
-    experiment.add_argument(
-        "--policies",
-        default=",".join(DEFAULT_CONSISTENCY_POLICIES),
-        help="Comma-separated baseline policies for consistency candidates",
-    )
-    experiment.add_argument(
-        "--min-spearman",
-        dest="min_spearman",
-        type=float,
-        default=DEFAULT_MIN_SPEARMAN,
-    )
-    experiment.add_argument(
-        "--smoke",
-        action="store_true",
-        help="Mark the run as an end-to-end smoke run in the reports",
-    )
-
-    package = subparsers.add_parser(
-        "package",
-        help="Bundle experiment records into a GitHub Release tar.gz asset",
-    )
-    package.add_argument(
-        "--runs", nargs="+", required=True, help="Run/experiment output directories"
-    )
-    package.add_argument(
-        "--output", required=True, help="Output .tar.gz archive (outside git)"
-    )
-    return parser
-
-
-def _run_prepare(args) -> int:
-    try:
-        prepare_dataset(args.manifest, args.output)
-    except DataError as exc:
-        print(f"pyxis prepare: {exc}", file=sys.stderr)
-        return 2
-    return 0
-
-
-def _run_evaluate(args) -> int:
-    try:
-        evaluate_dataset(
-            manifest=args.manifest,
-            prepared=args.prepared,
-            split=args.split,
-            policy=args.policy,
-            checkpoint=args.checkpoint,
-            reward_mode=args.reward_mode,
-            max_steps=args.max_steps,
-            step_cost=args.step_cost,
-            seed=args.seed,
-            preview_size=args.preview_size,
-            output=args.output,
+    def build(self) -> argparse.ArgumentParser:
+        parser = argparse.ArgumentParser(
+            prog="pyxis",
+            description="Pyxis: sequential page-restoration agent.",
         )
-    except (DataError, ValueError) as exc:
-        print(f"pyxis evaluate: {exc}", file=sys.stderr)
-        return 2
-    return 0
+        subparsers = parser.add_subparsers(dest="command", required=True)
+
+        prepare = subparsers.add_parser(
+            "prepare", help="Validate a data manifest and write deterministic splits"
+        )
+        prepare.add_argument("--manifest", required=True, help="Data manifest JSON")
+        prepare.add_argument(
+            "--output", required=True, help="Output directory (outside git)"
+        )
+
+        evaluate = subparsers.add_parser(
+            "evaluate",
+            help="Evaluate a baseline or checkpoint policy in inference mode",
+        )
+        evaluate.add_argument("--manifest", required=True, help="Data manifest JSON")
+        evaluate.add_argument(
+            "--prepared", required=True, help="Output directory from `pyxis prepare`"
+        )
+        evaluate.add_argument(
+            "--split",
+            default="test",
+            choices=("train", "val", "test"),
+            help="Split to evaluate",
+        )
+        evaluate.add_argument(
+            "--policy",
+            default="fixed_order",
+            choices=POLICY_CHOICES,
+            help="Policy to evaluate (checkpoint loads --checkpoint)",
+        )
+        evaluate.add_argument("--checkpoint", default=None, help="Policy checkpoint path")
+        evaluate.add_argument(
+            "--reward-mode",
+            default="unpaired",
+            choices=REWARD_MODES,
+            help="Terminal reward mode",
+        )
+        evaluate.add_argument(
+            "--max-steps", type=int, default=5, help="Maximum rollout steps"
+        )
+        evaluate.add_argument(
+            "--step-cost", type=float, default=0.0, help="Cost charged per action"
+        )
+        evaluate.add_argument("--seed", type=int, default=0, help="Random seed")
+        evaluate.add_argument(
+            "--preview-size", type=int, default=64, help="Policy observation preview size"
+        )
+        evaluate.add_argument(
+            "--output",
+            required=True,
+            help="Output directory for JSON/Markdown reports (outside git)",
+        )
+
+        train = subparsers.add_parser(
+            "train", help="Run PPO or baseline training"
+        )
+        train.add_argument("--manifest", default=None, help="Data manifest JSON")
+        train.add_argument("--prepared", default=None, help="Prepared splits directory")
+        train.add_argument("--output", default=None, help="Output directory (outside git)")
+        train.add_argument(
+            "--reward-mode",
+            dest="reward_mode",
+            choices=REWARD_MODES,
+            default=None,
+            help="Terminal reward mode",
+        )
+        train.add_argument("--split", default=None, help="Data split (train/val/test)")
+        train.add_argument(
+            "--policy",
+            dest="policy_type",
+            choices=TRAIN_POLICY_TYPES,
+            default=None,
+            help="Policy type: ppo or a baseline (fixed_order/random/greedy)",
+        )
+        train.add_argument("--seed", type=int, default=None, help="Random seed")
+        train.add_argument("--max-steps", dest="max_steps", type=int, default=None)
+        train.add_argument("--preview-size", dest="preview_size", type=int, default=None)
+        train.add_argument("--step-cost", dest="step_cost", type=float, default=None)
+        train.add_argument("--gamma", type=float, default=None)
+        train.add_argument("--gae-lambda", dest="gae_lambda", type=float, default=None)
+        train.add_argument(
+            "--learning-rate", dest="learning_rate", type=float, default=None
+        )
+        train.add_argument("--clip-coef", dest="clip_coef", type=float, default=None)
+        train.add_argument("--ent-coef", dest="ent_coef", type=float, default=None)
+        train.add_argument("--vf-coef", dest="vf_coef", type=float, default=None)
+        train.add_argument(
+            "--max-grad-norm", dest="max_grad_norm", type=float, default=None
+        )
+        train.add_argument(
+            "--update-epochs", dest="update_epochs", type=int, default=None
+        )
+        train.add_argument(
+            "--num-minibatches", dest="num_minibatches", type=int, default=None
+        )
+        train.add_argument(
+            "--pages-per-iteration", dest="pages_per_iteration", type=int, default=None
+        )
+        train.add_argument("--iterations", type=int, default=None)
+        train.add_argument("--hidden-dim", dest="hidden_dim", type=int, default=None)
+        train.add_argument(
+            "--resume", default=None, help="Checkpoint to resume training from"
+        )
+        train.add_argument(
+            "--smoke",
+            action="store_true",
+            help="Mark the run as an end-to-end smoke run in the report",
+        )
+
+        consistency = subparsers.add_parser(
+            "consistency",
+            help="Validate unpaired proxy vs paired ground-truth ranking on frozen pages",
+        )
+        consistency.add_argument("--manifest", required=True, help="Data manifest JSON")
+        consistency.add_argument(
+            "--prepared", required=True, help="Output directory from `pyxis prepare`"
+        )
+        consistency.add_argument(
+            "--split",
+            default="test",
+            choices=("train", "val", "test"),
+            help="Frozen paired split to validate",
+        )
+        consistency.add_argument(
+            "--policies",
+            default=",".join(DEFAULT_CONSISTENCY_POLICIES),
+            help="Comma-separated baseline policies to include as candidates",
+        )
+        consistency.add_argument(
+            "--checkpoint",
+            action="append",
+            default=None,
+            help="Checkpoint to include as a candidate (repeatable)",
+        )
+        consistency.add_argument("--max-steps", dest="max_steps", type=int, default=5)
+        consistency.add_argument(
+            "--preview-size", dest="preview_size", type=int, default=64
+        )
+        consistency.add_argument("--seed", type=int, default=0)
+        consistency.add_argument(
+            "--min-spearman",
+            dest="min_spearman",
+            type=float,
+            default=DEFAULT_MIN_SPEARMAN,
+            help="Minimum overall Spearman correlation for a consistent verdict",
+        )
+        consistency.add_argument(
+            "--output",
+            required=True,
+            help="Output directory for JSON/Markdown reports (outside git)",
+        )
+
+        experiment = subparsers.add_parser(
+            "experiment",
+            help="Run paired and unpaired training/evaluation and close both reports",
+        )
+        experiment.add_argument("--paired-manifest", dest="paired_manifest", required=True)
+        experiment.add_argument("--paired-prepared", dest="paired_prepared", required=True)
+        experiment.add_argument(
+            "--unpaired-manifest", dest="unpaired_manifest", required=True
+        )
+        experiment.add_argument(
+            "--unpaired-prepared", dest="unpaired_prepared", required=True
+        )
+        experiment.add_argument(
+            "--consistency-manifest", dest="consistency_manifest", required=True
+        )
+        experiment.add_argument(
+            "--consistency-prepared", dest="consistency_prepared", required=True
+        )
+        experiment.add_argument("--output", required=True)
+        experiment.add_argument("--seed", type=int, default=0)
+        experiment.add_argument("--iterations", type=int, default=1)
+        experiment.add_argument("--max-steps", dest="max_steps", type=int, default=5)
+        experiment.add_argument(
+            "--preview-size", dest="preview_size", type=int, default=64
+        )
+        experiment.add_argument("--hidden-dim", dest="hidden_dim", type=int, default=64)
+        experiment.add_argument(
+            "--pages-per-iteration", dest="pages_per_iteration", type=int, default=1
+        )
+        experiment.add_argument(
+            "--update-epochs", dest="update_epochs", type=int, default=1
+        )
+        experiment.add_argument(
+            "--step-cost", dest="step_cost", type=float, default=0.0
+        )
+        experiment.add_argument("--eval-split", dest="eval_split", default="val")
+        experiment.add_argument(
+            "--consistency-split", dest="consistency_split", default="test"
+        )
+        experiment.add_argument(
+            "--policies",
+            default=",".join(DEFAULT_CONSISTENCY_POLICIES),
+            help="Comma-separated baseline policies for consistency candidates",
+        )
+        experiment.add_argument(
+            "--min-spearman",
+            dest="min_spearman",
+            type=float,
+            default=DEFAULT_MIN_SPEARMAN,
+        )
+        experiment.add_argument(
+            "--smoke",
+            action="store_true",
+            help="Mark the run as an end-to-end smoke run in the reports",
+        )
+
+        package = subparsers.add_parser(
+            "package",
+            help="Bundle experiment records into a GitHub Release tar.gz asset",
+        )
+        package.add_argument(
+            "--runs", nargs="+", required=True, help="Run/experiment output directories"
+        )
+        package.add_argument(
+            "--output", required=True, help="Output .tar.gz archive (outside git)"
+        )
+
+        sources = subparsers.add_parser(
+            "sources",
+            help="Print or write the real data source catalog and frozen candidates",
+        )
+        sources.add_argument(
+            "--output", default=None, help="Optional JSON output path (outside git)"
+        )
+
+        synthetic = subparsers.add_parser(
+            "synthetic",
+            help="Generate a synthetic degradation dataset and unified manifest",
+        )
+        synthetic.add_argument("--output", required=True, help="Output dataset directory")
+        synthetic.add_argument("--count", type=int, default=1)
+        synthetic.add_argument("--seed", type=int, default=0)
+        synthetic.add_argument("--content", default="text")
+        synthetic.add_argument("--geometry", default="none")
+        synthetic.add_argument(
+            "--photometric",
+            default="none",
+            help="Comma-separated degradation names or a JSON list of op specs",
+        )
+        synthetic.add_argument("--scenario", default="normal")
+        synthetic.add_argument("--width", type=int, default=480)
+        synthetic.add_argument("--height", type=int, default=640)
+        synthetic.add_argument("--split", default="train")
+        synthetic.add_argument("--group-prefix", dest="group_prefix", default="synthetic")
+        return parser
 
 
-def _run_train(args) -> int:
-    try:
-        base: dict = {}
-        if args.resume:
-            loaded = load_checkpoint(args.resume)
-            base = dict(loaded.metadata.get("config") or {})
-        overrides = {
-            name: getattr(args, name)
-            for name in _TRAIN_OPTION_FIELDS
-            if getattr(args, name) is not None
+class CommandDispatcher:
+    """Dispatch parsed CLI arguments to the matching use case."""
+
+    def __init__(self):
+        self.preparer = DatasetPreparer()
+        self.evaluator = DatasetEvaluator()
+        self.trainer = TrainingRunner()
+        self.validator = ConsistencyValidator()
+        self.experimenter = DualModeExperimentRunner()
+        self.packager = ReleaseArchivePackager()
+        self.catalog = RealSourceCatalog()
+        self.writer = AtomicFileWriter()
+        self.checkpoint_store = PolicyCheckpointStore()
+        self.synthetic_writer = SyntheticDatasetWriter()
+
+    def run_prepare(self, args) -> int:
+        try:
+            self.preparer.prepare(args.manifest, args.output)
+        except DataError as exc:
+            print(f"pyxis prepare: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    def run_evaluate(self, args) -> int:
+        try:
+            self.evaluator.evaluate(
+                manifest=args.manifest,
+                prepared=args.prepared,
+                split=args.split,
+                policy=args.policy,
+                checkpoint=args.checkpoint,
+                reward_mode=args.reward_mode,
+                max_steps=args.max_steps,
+                step_cost=args.step_cost,
+                seed=args.seed,
+                preview_size=args.preview_size,
+                output=args.output,
+            )
+        except (DataError, ValueError) as exc:
+            print(f"pyxis evaluate: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    def run_train(self, args) -> int:
+        try:
+            base: dict = {}
+            if args.resume:
+                loaded = self.checkpoint_store.load(args.resume)
+                base = dict(loaded.metadata.get("config") or {})
+            overrides = {
+                name: getattr(args, name)
+                for name in _TRAIN_OPTION_FIELDS
+                if getattr(args, name) is not None
+            }
+            if args.smoke:
+                overrides["smoke"] = True
+            merged = {**DEFAULT_TRAIN_SETTINGS, **base, **overrides}
+            config = TrainConfig.from_dict(merged)
+            self.trainer.run(config, resume_checkpoint=args.resume)
+        except (DataError, ValueError, FileNotFoundError, RuntimeError) as exc:
+            print(f"pyxis train: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    def run_consistency(self, args) -> int:
+        try:
+            self.validator.run(
+                manifest=args.manifest,
+                prepared=args.prepared,
+                split=args.split,
+                policies=args.policies,
+                checkpoints=args.checkpoint,
+                max_steps=args.max_steps,
+                preview_size=args.preview_size,
+                seed=args.seed,
+                min_spearman=args.min_spearman,
+                output=args.output,
+            )
+        except (DataError, ValueError, FileNotFoundError, RuntimeError) as exc:
+            print(f"pyxis consistency: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    def run_experiment(self, args) -> int:
+        try:
+            self.experimenter.run(
+                paired_manifest=args.paired_manifest,
+                paired_prepared=args.paired_prepared,
+                unpaired_manifest=args.unpaired_manifest,
+                unpaired_prepared=args.unpaired_prepared,
+                consistency_manifest=args.consistency_manifest,
+                consistency_prepared=args.consistency_prepared,
+                output=args.output,
+                seed=args.seed,
+                iterations=args.iterations,
+                max_steps=args.max_steps,
+                preview_size=args.preview_size,
+                hidden_dim=args.hidden_dim,
+                pages_per_iteration=args.pages_per_iteration,
+                update_epochs=args.update_epochs,
+                step_cost=args.step_cost,
+                eval_split=args.eval_split,
+                consistency_split=args.consistency_split,
+                policies=args.policies,
+                min_spearman=args.min_spearman,
+                smoke=args.smoke,
+            )
+        except (DataError, ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+            print(f"pyxis experiment: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    def run_package(self, args) -> int:
+        try:
+            self.packager.package(args.runs, args.output)
+        except (DataError, ValueError, OSError) as exc:
+            print(f"pyxis package: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    def run_sources(self, args) -> int:
+        try:
+            payload = self.catalog.as_dict()
+            if args.output:
+                self.writer.write_json(args.output, payload)
+            else:
+                print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
+        except (DataError, ValueError, OSError) as exc:
+            print(f"pyxis sources: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    def parse_photometric(self, value):
+        text = str(value).strip()
+        if text.startswith("["):
+            return json.loads(text)
+        return text
+
+    def run_synthetic(self, args) -> int:
+        try:
+            self.synthetic_writer.write(
+                args.output,
+                count=args.count,
+                seed=args.seed,
+                content=args.content,
+                geometry=args.geometry,
+                photometric=self.parse_photometric(args.photometric),
+                width=args.width,
+                height=args.height,
+                split=args.split,
+                group_prefix=args.group_prefix,
+                scenario=args.scenario,
+            )
+        except (DataError, ValueError, OSError) as exc:
+            print(f"pyxis synthetic: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
+    def dispatch(self, args) -> int:
+        handlers = {
+            "prepare": self.run_prepare,
+            "evaluate": self.run_evaluate,
+            "train": self.run_train,
+            "consistency": self.run_consistency,
+            "experiment": self.run_experiment,
+            "package": self.run_package,
+            "sources": self.run_sources,
+            "synthetic": self.run_synthetic,
         }
-        if args.smoke:
-            overrides["smoke"] = True
-        merged = {**DEFAULT_TRAIN_SETTINGS, **base, **overrides}
-        config = TrainConfig.from_dict(merged)
-        run_training(config, resume_checkpoint=args.resume)
-    except (DataError, ValueError, FileNotFoundError, RuntimeError) as exc:
-        print(f"pyxis train: {exc}", file=sys.stderr)
-        return 2
-    return 0
-
-
-def _run_consistency(args) -> int:
-    try:
-        run_consistency_validation(
-            manifest=args.manifest,
-            prepared=args.prepared,
-            split=args.split,
-            policies=args.policies,
-            checkpoints=args.checkpoint,
-            max_steps=args.max_steps,
-            preview_size=args.preview_size,
-            seed=args.seed,
-            min_spearman=args.min_spearman,
-            output=args.output,
-        )
-    except (DataError, ValueError, FileNotFoundError, RuntimeError) as exc:
-        print(f"pyxis consistency: {exc}", file=sys.stderr)
-        return 2
-    return 0
-
-
-def _run_experiment(args) -> int:
-    try:
-        run_dual_mode_experiment(
-            paired_manifest=args.paired_manifest,
-            paired_prepared=args.paired_prepared,
-            unpaired_manifest=args.unpaired_manifest,
-            unpaired_prepared=args.unpaired_prepared,
-            consistency_manifest=args.consistency_manifest,
-            consistency_prepared=args.consistency_prepared,
-            output=args.output,
-            seed=args.seed,
-            iterations=args.iterations,
-            max_steps=args.max_steps,
-            preview_size=args.preview_size,
-            hidden_dim=args.hidden_dim,
-            pages_per_iteration=args.pages_per_iteration,
-            update_epochs=args.update_epochs,
-            step_cost=args.step_cost,
-            eval_split=args.eval_split,
-            consistency_split=args.consistency_split,
-            policies=args.policies,
-            min_spearman=args.min_spearman,
-            smoke=args.smoke,
-        )
-    except (DataError, ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
-        print(f"pyxis experiment: {exc}", file=sys.stderr)
-        return 2
-    return 0
-
-
-def _run_package(args) -> int:
-    try:
-        package_experiment_records(args.runs, args.output)
-    except (DataError, ValueError, OSError) as exc:
-        print(f"pyxis package: {exc}", file=sys.stderr)
-        return 2
-    return 0
+        handler = handlers.get(args.command)
+        if handler is None:
+            raise ValueError(f"unknown command {args.command!r}")
+        return handler(args)
 
 
 def main(argv=None) -> int:
-    parser = build_parser()
+    parser = PyxisArgumentParser().build()
     args = parser.parse_args(argv)
-    if args.command == "prepare":
-        return _run_prepare(args)
-    if args.command == "evaluate":
-        return _run_evaluate(args)
-    if args.command == "train":
-        return _run_train(args)
-    if args.command == "consistency":
-        return _run_consistency(args)
-    if args.command == "experiment":
-        return _run_experiment(args)
-    if args.command == "package":
-        return _run_package(args)
-    parser.error(f"unknown command {args.command!r}")
-    return 2
+    return CommandDispatcher().dispatch(args)
