@@ -6,7 +6,7 @@
 
 ## 四条 Python 硬规则
 
-来源：全局规则文件 `~/.claude/rules/python.md`（适用于所有 `*.py` 文件）。以下 R1、R2、R4、R6 由风格检查命令机械检查。
+来源：全局规则文件 `~/.claude/rules/python.md`（适用于所有 `*.py` 文件）。以下 R1、R2、R4、R6 由风格检查命令 `PYTHONPATH=src python -m cassiopeia.stylecheck` 机械检查。
 
 ### R1 除 `main` 外不得有模块级自由函数
 
