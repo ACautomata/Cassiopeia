@@ -17,6 +17,8 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+      id-token: write
+      actions: read
     env:
       # 智谱 Anthropic 兼容端点
       ANTHROPIC_BASE_URL: https://open.bigmodel.cn/api/anthropic
