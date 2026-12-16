@@ -8,6 +8,12 @@ import pytest
 
 from cassiopeia.synth import generate_pages
 from cassiopeia.synth.page import render_flat_page
+from pyxis.adapters.render import Cv2PageRenderer
+from pyxis.core.actions import ActionStatus, RestorationAction
+from pyxis.core.data import EntryKind, PairedSample, Split, UnpairedSample
+from pyxis.core.degradation import RemainingDegradation
+from pyxis.core.plan import PhotometricOp
+from pyxis.core.tools import ToolOutcome, ToolReport
 from pyxis.env import PyxisEnv
 
 PREVIEW_SIZE = 64
@@ -136,13 +142,9 @@ class _DamageRenderer:
     """Test renderer that turns test-only photometric ops into page damage."""
 
     def __init__(self, preview_size=PREVIEW_SIZE):
-        from pyxis.adapters.render import Cv2PageRenderer
-
         self.base = Cv2PageRenderer(preview_size=preview_size)
 
     def render(self, original, plan):
-        from pyxis.core.plan import PhotometricOp
-
         page = np.array(original, dtype=np.uint8, copy=True)
         for op in plan.ops:
             if not isinstance(op, PhotometricOp):
@@ -174,17 +176,10 @@ class _DamageRenderer:
 
 class _DamageTool:
     def __init__(self, kind):
-        from pyxis.core.actions import RestorationAction
-
         self.action = RestorationAction.PHOTO
         self.kind = kind
 
     def apply(self, state):
-        from pyxis.core.actions import ActionStatus
-        from pyxis.core.degradation import RemainingDegradation
-        from pyxis.core.plan import PhotometricOp
-        from pyxis.core.tools import ToolOutcome, ToolReport
-
         deg = RemainingDegradation()
         return ToolOutcome(
             plan=state.plan.append(PhotometricOp(kind=self.kind)),
@@ -198,8 +193,6 @@ class _DamageTool:
 
 
 def _paired_env(page, reference, **kwargs):
-    from pyxis.core.actions import RestorationAction
-
     kwargs.setdefault("mode", "inference")
     kwargs.setdefault("max_steps", 3)
     kwargs.setdefault("reward_mode", "paired")
@@ -317,8 +310,6 @@ def test_unpaired_reward_reports_components_and_rewards_rectification():
     ],
 )
 def test_unpaired_reward_does_not_reward_damage_or_meaningless_pixel_change(damage_kind):
-    from pyxis.core.actions import RestorationAction
-
     page = _flat_page()
     env = PyxisEnv(
         pages=[page],
@@ -346,8 +337,6 @@ def test_unpaired_reward_does_not_reward_damage_or_meaningless_pixel_change(dama
 
 
 def _unpaired_sample(page, sample_id="unpaired-0"):
-    from pyxis.core.data import EntryKind, Split, UnpairedSample
-
     return UnpairedSample(
         id=sample_id,
         kind=EntryKind.UNPAIRED,
@@ -362,8 +351,6 @@ def _unpaired_sample(page, sample_id="unpaired-0"):
 
 
 def _paired_sample(page, reference, sample_id="paired-0"):
-    from pyxis.core.data import EntryKind, PairedSample, Split
-
     return PairedSample(
         id=sample_id,
         kind=EntryKind.PAIRED,
@@ -392,7 +379,7 @@ def test_unpaired_sample_structurally_has_no_reference_page():
     assert np.array_equal(paired.reference, page)
 
 
-def test_unpaired_env_rejects_reference_argument_and_isolates_paired_sample():
+def test_unpaired_env_rejects_reference_argument_and_paired_entries():
     page = _flat_page()
     reference = 255 - page
     with pytest.raises(ValueError):
@@ -403,24 +390,40 @@ def test_unpaired_env_rejects_reference_argument_and_isolates_paired_sample():
             preview_size=PREVIEW_SIZE,
         )
 
-    env_paired_input = PyxisEnv(
-        pages=[_paired_sample(page, reference)],
-        reward_mode="unpaired",
-        preview_size=PREVIEW_SIZE,
-    )
+    # Unpaired environments reject paired samples at the interface layer.
+    with pytest.raises(ValueError, match="reference"):
+        PyxisEnv(
+            pages=[_paired_sample(page, reference)],
+            reward_mode="unpaired",
+            preview_size=PREVIEW_SIZE,
+        )
+    with pytest.raises(ValueError, match="reference"):
+        PyxisEnv(
+            samples=[_paired_sample(page, reference)],
+            reward_mode="unpaired",
+            preview_size=PREVIEW_SIZE,
+        )
+
+    # Reference-free views of the same page are accepted and expose no reference.
+    unpaired_view = _paired_sample(page, reference).without_reference()
+    assert not hasattr(unpaired_view, "reference")
     env_unpaired_input = PyxisEnv(
         pages=[_unpaired_sample(page)],
         reward_mode="unpaired",
         preview_size=PREVIEW_SIZE,
     )
-    obs_a, info_a = env_paired_input.reset()
-    obs_b, info_b = env_unpaired_input.reset()
-    assert env_paired_input.observation_space.contains(obs_a)
-    assert "reference" not in info_a
+    env_view_input = PyxisEnv(
+        samples=[unpaired_view],
+        reward_mode="unpaired",
+        preview_size=PREVIEW_SIZE,
+    )
+    obs_a, info_a = env_unpaired_input.reset()
+    obs_b, info_b = env_view_input.reset()
+    assert env_unpaired_input.observation_space.contains(obs_a)
+    assert "reference" not in info_a and "reference" not in info_b
     _assert_obs_equal(obs_a, obs_b)
-    _assert_info_equal(info_a, info_b)
-    _, reward_a, _, _, info_a = env_paired_input.step("nop")
-    _, reward_b, _, _, info_b = env_unpaired_input.step("nop")
+    _, reward_a, _, _, info_a = env_unpaired_input.step("nop")
+    _, reward_b, _, _, info_b = env_view_input.step("nop")
     assert reward_a == reward_b
     assert info_a["reward_components"] == info_b["reward_components"]
 
@@ -543,3 +546,47 @@ def _assert_info_equal(info_a, info_b):
             assert np.array_equal(info_a[key], info_b[key]), key
         else:
             assert info_a[key] == info_b[key], key
+
+
+# ---------------------------------------------------------------------------
+# Slice 5: unified tool target and reference-coordinate paired geometry
+# ---------------------------------------------------------------------------
+
+
+def test_tool_reports_use_unified_target_and_never_increase_total():
+    spec = generate_pages(family="homography", pages=1, seed=0, content="text")[0]
+    env = PyxisEnv(
+        pages=[spec.image_rgb], mode="train", max_steps=4, preview_size=PREVIEW_SIZE
+    )
+    for action in ("flat", "curved", "crease", "photo"):
+        env.reset()
+        _, _, _, _, info = env.step(action)
+        before = info["degradation_before"]
+        after = info["degradation_after"]
+        assert {"geometry", "photometric", "content", "total"} <= set(before)
+        assert {"geometry", "photometric", "content", "total"} <= set(after)
+        assert after["total"] <= before["total"] + 1e-9, action
+        if info["action_status"] == "improved":
+            assert after["total"] < before["total"], action
+            assert after["content"] <= before["content"] + 0.05, action
+
+
+def test_paired_reward_crop_or_zoom_after_rectification_cannot_improve():
+    spec = generate_pages(family="homography", pages=1, seed=0, content="text")[0]
+    clean = _paired_env(spec.image_rgb, spec.source_rgb, max_steps=2)
+    clean.reset()
+    clean.step("flat")
+    _, clean_reward, _, _, clean_info = clean.step("nop")
+
+    for damage_kind in ("test_crop_canvas", "test_zoom_crop"):
+        damaged = _paired_env(
+            spec.image_rgb, spec.source_rgb, damage_kind=damage_kind, max_steps=2
+        )
+        damaged.reset()
+        damaged.step("flat")
+        _, damaged_reward, _, _, damaged_info = damaged.step("photo")
+        assert damaged_reward < clean_reward, damage_kind
+        assert (
+            damaged_info["reward_components"]["final_geometry_error"]
+            >= clean_info["reward_components"]["final_geometry_error"] - 1e-9
+        ), damage_kind

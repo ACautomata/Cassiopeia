@@ -19,7 +19,7 @@ BASELINE_POLICY_TYPES = ("fixed_order", "random", "greedy")
 
 
 class Policy(Protocol):
-    """Common interface shared by baseline and checkpoint policies."""
+    """Common interface shared by baseline, checkpoint and PPO policies."""
 
     name: str
     needs_action_reports: bool
@@ -90,25 +90,27 @@ class GreedyPolicy:
         return int(best_action)
 
 
-def make_baseline_policy(policy_type: str, *, seed: int = 0) -> Policy:
+class BaselinePolicyFactory:
     """Construct one of the three reference baseline policies."""
-    if policy_type == "fixed_order":
-        return FixedOrderPolicy()
-    if policy_type == "random":
-        return UniformRandomPolicy(seed=seed)
-    if policy_type == "greedy":
-        return GreedyPolicy()
-    raise ValueError(
-        f"unknown policy {policy_type!r}; expected one of {BASELINE_POLICY_TYPES}"
-    )
+
+    def create(self, policy_type: str, *, seed: int = 0) -> Policy:
+        if policy_type == "fixed_order":
+            return FixedOrderPolicy()
+        if policy_type == "random":
+            return UniformRandomPolicy(seed=seed)
+        if policy_type == "greedy":
+            return GreedyPolicy()
+        raise ValueError(
+            f"unknown policy {policy_type!r}; expected one of {BASELINE_POLICY_TYPES}"
+        )
 
 
 __all__ = [
     "ACTION_LABELS",
     "BASELINE_POLICY_TYPES",
+    "BaselinePolicyFactory",
     "FixedOrderPolicy",
     "GreedyPolicy",
     "Policy",
     "UniformRandomPolicy",
-    "make_baseline_policy",
 ]

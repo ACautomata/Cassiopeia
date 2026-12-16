@@ -1,4 +1,4 @@
-"""Behavior tests for the Pyxis synthetic degradation composer and manifest intake."""
+"""Behavior tests for the Pyxis synthetic dataset generator at the CLI seam."""
 
 from __future__ import annotations
 
@@ -14,11 +14,6 @@ import pytest
 from PIL import Image
 
 from pyxis.env import PyxisEnv
-from pyxis.adapters.synthetic import (
-    generate_synthetic_pages,
-    read_synthetic_truth,
-    write_synthetic_dataset,
-)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
@@ -45,18 +40,73 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _generate(**overrides):
-    kwargs = dict(
+def _synthetic_cli(tmp_path, *, name="synth", **overrides):
+    options = dict(
         count=1,
         seed=0,
         content="text",
         geometry="none",
         photometric="none",
+        scenario="normal",
         width=WIDTH,
         height=HEIGHT,
+        split="train",
     )
-    kwargs.update(overrides)
-    return generate_synthetic_pages(**kwargs)
+    options.update(overrides)
+    out = tmp_path / name
+    photometric = options["photometric"]
+    if isinstance(photometric, (list, tuple)):
+        photometric = json.dumps(list(photometric))
+    result = run_pyxis(
+        "synthetic",
+        "--output",
+        out,
+        "--count",
+        options["count"],
+        "--seed",
+        options["seed"],
+        "--content",
+        options["content"],
+        "--geometry",
+        options["geometry"],
+        "--photometric",
+        photometric,
+        "--scenario",
+        options["scenario"],
+        "--width",
+        options["width"],
+        "--height",
+        options["height"],
+        "--split",
+        options["split"],
+    )
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    pages = []
+    for entry in manifest["entries"]:
+        truth = json.loads((out / entry["truth_path"]).read_text(encoding="utf-8"))
+        pages.append(
+            {
+                "entry": entry,
+                "truth": truth,
+                "image_rgb": np.asarray(
+                    Image.open(out / entry["path"]).convert("RGB")
+                ),
+                "source_rgb": np.asarray(
+                    Image.open(out / entry["reference_path"]).convert("RGB")
+                ),
+                "content": truth["content"],
+                "geometry_family": truth["geometry"]["family"],
+                "geometry_params": truth["geometry"]["params"],
+                "photometric_ops": truth["photometric"],
+            }
+        )
+    return pages, out, manifest
+
+
+def _page(tmp_path, *, name="synth", **overrides):
+    pages, _out, _manifest = _synthetic_cli(tmp_path, name=name, **overrides)
+    return pages[0]
 
 
 # ---------------------------------------------------------------------------
@@ -64,45 +114,56 @@ def _generate(**overrides):
 # ---------------------------------------------------------------------------
 
 
-def test_fixed_seed_generates_reproducible_pages_for_all_contents():
-    first = _generate(count=4, seed=11, content="mixed")
-    second = _generate(count=4, seed=11, content="mixed")
+def test_fixed_seed_generates_reproducible_pages_for_all_contents(tmp_path):
+    first, _out_a, _manifest_a = _synthetic_cli(
+        tmp_path, name="first", count=4, seed=11, content="mixed"
+    )
+    second, _out_b, _manifest_b = _synthetic_cli(
+        tmp_path, name="second", count=4, seed=11, content="mixed"
+    )
 
-    assert sorted(page.content for page in first) == ["blank", "color", "photo", "text"]
+    assert sorted(page["content"] for page in first) == [
+        "blank",
+        "color",
+        "photo",
+        "text",
+    ]
     for a, b in zip(first, second):
-        assert a.source_rgb.shape == (HEIGHT, WIDTH, 3)
-        assert a.source_rgb.dtype == np.uint8
-        assert a.image_rgb.shape == (HEIGHT, WIDTH, 3)
-        assert np.array_equal(a.source_rgb, b.source_rgb)
-        assert np.array_equal(a.image_rgb, b.image_rgb)
-        assert a.truth == b.truth
+        assert a["source_rgb"].shape == (HEIGHT, WIDTH, 3)
+        assert a["source_rgb"].dtype == np.uint8
+        assert a["image_rgb"].shape == (HEIGHT, WIDTH, 3)
+        assert np.array_equal(a["source_rgb"], b["source_rgb"])
+        assert np.array_equal(a["image_rgb"], b["image_rgb"])
+        assert a["truth"] == b["truth"]
 
-    other_seed = _generate(count=4, seed=12, content="mixed")
-    assert not np.array_equal(first[0].source_rgb, other_seed[0].source_rgb)
+    other, _out_c, _manifest_c = _synthetic_cli(
+        tmp_path, name="other", count=4, seed=12, content="mixed"
+    )
+    assert not np.array_equal(first[0]["source_rgb"], other[0]["source_rgb"])
 
 
-def test_content_kinds_cover_text_photo_color_and_blank_pages():
+def test_content_kinds_cover_text_photo_color_and_blank_pages(tmp_path):
     pages = {
-        page.content: page
-        for page in _generate(count=4, seed=3, content="mixed")
+        page["content"]: page
+        for page in _synthetic_cli(tmp_path, count=4, seed=3, content="mixed")[0]
     }
 
     # Text page: light paper with dark ink strokes.
-    text = pages["text"].source_rgb
+    text = pages["text"]["source_rgb"]
     assert text.mean() > 150
     assert text.min() < 80
 
     # Blank page: uniform light paper, no ink.
-    blank = pages["blank"].source_rgb
+    blank = pages["blank"]["source_rgb"]
     assert blank.std() == 0.0
     assert blank.mean() > 200
 
     # Photo page: continuous tone with many distinct gray levels.
-    photo = pages["photo"].source_rgb
+    photo = pages["photo"]["source_rgb"]
     assert len(np.unique(photo)) > 60
 
     # Color page: yellowed paper with visible chroma.
-    color = pages["color"].source_rgb.astype(np.int16)
+    color = pages["color"]["source_rgb"].astype(np.int16)
     chroma = color.max(axis=2) - color.min(axis=2)
     assert float(chroma.mean()) > 20.0
 
@@ -112,10 +173,12 @@ def test_content_kinds_cover_text_photo_color_and_blank_pages():
 # ---------------------------------------------------------------------------
 
 
-def test_six_geometry_families_are_composed_with_exact_truth():
-    pages = _generate(count=6, seed=5, content="text", geometry="all")
+def test_six_geometry_families_are_composed_with_exact_truth(tmp_path):
+    pages, _out, _manifest = _synthetic_cli(
+        tmp_path, name="first", count=6, seed=5, content="text", geometry="all"
+    )
 
-    assert [page.geometry_family for page in pages] == [
+    assert [page["geometry_family"] for page in pages] == [
         "similarity",
         "homography",
         "cylinder",
@@ -124,22 +187,24 @@ def test_six_geometry_families_are_composed_with_exact_truth():
         "crease",
     ]
     for page in pages:
-        geometry = page.truth["geometry"]
-        assert geometry["family"] == page.geometry_family
-        assert geometry["params"] == page.geometry_params
+        geometry = page["truth"]["geometry"]
+        assert geometry["family"] == page["geometry_family"]
+        assert geometry["params"] == page["geometry_params"]
         assert geometry["params"]
         assert geometry["field"]["grid_u"]
-        assert page.truth["degradation_order"] == [
-            f"geometry:{page.geometry_family}"
+        assert page["truth"]["degradation_order"] == [
+            f"geometry:{page['geometry_family']}"
         ]
-        assert not np.array_equal(page.image_rgb, page.source_rgb)
-        json.dumps(page.truth)
+        assert not np.array_equal(page["image_rgb"], page["source_rgb"])
+        json.dumps(page["truth"])
 
-    again = _generate(count=6, seed=5, content="text", geometry="all")
+    again, _out_b, _manifest_b = _synthetic_cli(
+        tmp_path, name="second", count=6, seed=5, content="text", geometry="all"
+    )
     for a, b in zip(pages, again):
-        assert a.geometry_params == b.geometry_params
-        assert np.array_equal(a.image_rgb, b.image_rgb)
-        assert a.truth == b.truth
+        assert a["geometry_params"] == b["geometry_params"]
+        assert np.array_equal(a["image_rgb"], b["image_rgb"])
+        assert a["truth"] == b["truth"]
 
 
 # ---------------------------------------------------------------------------
@@ -156,48 +221,54 @@ ALL_PHOTOMETRIC = (
 )
 
 
-def test_photometric_degradations_compose_in_declared_order_with_truth():
-    page = _generate(
+def test_photometric_degradations_compose_in_declared_order_with_truth(tmp_path):
+    page = _page(
+        tmp_path,
         seed=9,
         content="text",
         geometry="homography",
         photometric=ALL_PHOTOMETRIC,
-    )[0]
+    )
 
-    assert [op.kind for op in page.photometric_ops] == list(ALL_PHOTOMETRIC)
-    assert [op["kind"] for op in page.truth["photometric"]] == list(ALL_PHOTOMETRIC)
-    assert page.truth["degradation_order"] == [
+    assert [op["kind"] for op in page["photometric_ops"]] == list(ALL_PHOTOMETRIC)
+    assert [op["kind"] for op in page["truth"]["photometric"]] == list(
+        ALL_PHOTOMETRIC
+    )
+    assert page["truth"]["degradation_order"] == [
         "geometry:homography",
         *ALL_PHOTOMETRIC,
     ]
-    for op in page.truth["photometric"]:
+    for op in page["truth"]["photometric"]:
         assert op["params"]
-    json.dumps(page.truth)
+    json.dumps(page["truth"])
 
-    again = _generate(
+    again = _page(
+        tmp_path,
+        name="again",
         seed=9,
         content="text",
         geometry="homography",
         photometric=ALL_PHOTOMETRIC,
-    )[0]
-    assert np.array_equal(page.image_rgb, again.image_rgb)
-    assert page.truth == again.truth
+    )
+    assert np.array_equal(page["image_rgb"], again["image_rgb"])
+    assert page["truth"] == again["truth"]
 
 
-def test_photometric_order_is_respected_and_changes_the_result():
+def test_photometric_order_is_respected_and_changes_the_result(tmp_path):
     noise = {"kind": "noise", "params": {"sigma": 10.0, "seed": 123}}
     jpeg = {"kind": "jpeg", "params": {"quality": 30}}
-    first = _generate(content="text", photometric=[noise, jpeg])[0]
-    second = _generate(content="text", photometric=[jpeg, noise])[0]
+    first = _page(tmp_path, name="first", content="text", photometric=[noise, jpeg])
+    second = _page(tmp_path, name="second", content="text", photometric=[jpeg, noise])
 
-    assert [op["kind"] for op in first.truth["photometric"]] == ["noise", "jpeg"]
-    assert [op["kind"] for op in second.truth["photometric"]] == ["jpeg", "noise"]
-    assert first.truth["photometric"][0]["params"] == {"sigma": 10.0, "seed": 123}
-    assert not np.array_equal(first.image_rgb, second.image_rgb)
+    assert [op["kind"] for op in first["truth"]["photometric"]] == ["noise", "jpeg"]
+    assert [op["kind"] for op in second["truth"]["photometric"]] == ["jpeg", "noise"]
+    assert first["truth"]["photometric"][0]["params"] == {"sigma": 10.0, "seed": 123}
+    assert not np.array_equal(first["image_rgb"], second["image_rgb"])
 
 
-def test_shadow_darkens_a_soft_band():
-    page = _generate(
+def test_shadow_darkens_a_soft_band(tmp_path):
+    page = _page(
+        tmp_path,
         content="blank",
         photometric=[
             {
@@ -209,16 +280,17 @@ def test_shadow_darkens_a_soft_band():
                 },
             }
         ],
-    )[0]
-    image = page.image_rgb.astype(np.float64)
+    )
+    image = page["image_rgb"].astype(np.float64)
     center = image[:, WIDTH // 2 - 2 : WIDTH // 2 + 3].mean()
     edge = image[:, :5].mean()
     assert center < edge - 20
-    assert image.mean() < page.source_rgb.mean()
+    assert image.mean() < page["source_rgb"].mean()
 
 
-def test_uneven_illumination_creates_a_smooth_gradient():
-    page = _generate(
+def test_uneven_illumination_creates_a_smooth_gradient(tmp_path):
+    page = _page(
+        tmp_path,
         content="blank",
         photometric=[
             {
@@ -233,14 +305,15 @@ def test_uneven_illumination_creates_a_smooth_gradient():
                 },
             }
         ],
-    )[0]
-    image = page.image_rgb.astype(np.float64)
+    )
+    image = page["image_rgb"].astype(np.float64)
     assert image[:, :5].mean() > image[:, -5:].mean() + 20
     assert image[:, :5].std() < 1.0
 
 
-def test_show_through_adds_faint_mirrored_ghost_ink():
-    page = _generate(
+def test_show_through_adds_faint_mirrored_ghost_ink(tmp_path):
+    page = _page(
+        tmp_path,
         content="text",
         photometric=[
             {
@@ -252,39 +325,52 @@ def test_show_through_adds_faint_mirrored_ghost_ink():
                 },
             }
         ],
-    )[0]
-    source = page.source_rgb.astype(np.int16)
-    image = page.image_rgb.astype(np.int16)
+    )
+    source = page["source_rgb"].astype(np.int16)
+    image = page["image_rgb"].astype(np.int16)
     ghost = image < source - 3
     assert ghost.any()
     assert image.mean() < source.mean()
 
 
-def test_noise_adds_deterministic_gaussian_variation():
+def test_noise_adds_deterministic_gaussian_variation(tmp_path):
     spec = [{"kind": "noise", "params": {"sigma": 15.0, "seed": 7}}]
-    page = _generate(content="blank", photometric=spec)[0]
-    again = _generate(content="blank", photometric=spec)[0]
-    diff = page.image_rgb.astype(np.float64) - page.source_rgb.astype(np.float64)
-    assert np.array_equal(page.image_rgb, again.image_rgb)
+    page = _page(tmp_path, name="first", content="blank", photometric=spec)
+    again = _page(tmp_path, name="second", content="blank", photometric=spec)
+    diff = page["image_rgb"].astype(np.float64) - page["source_rgb"].astype(
+        np.float64
+    )
+    assert np.array_equal(page["image_rgb"], again["image_rgb"])
     assert 10.0 < diff.std() < 20.0
     assert abs(diff.mean()) < 6.0
 
 
-def test_jpeg_compression_degrades_more_at_lower_quality():
-    source = _generate(content="text")[0].source_rgb
-    low = _generate(
-        content="text", photometric=[{"kind": "jpeg", "params": {"quality": 20}}]
-    )[0]
-    high = _generate(
-        content="text", photometric=[{"kind": "jpeg", "params": {"quality": 95}}]
-    )[0]
-    low_err = np.abs(low.image_rgb.astype(np.int16) - source.astype(np.int16)).mean()
-    high_err = np.abs(high.image_rgb.astype(np.int16) - source.astype(np.int16)).mean()
+def test_jpeg_compression_degrades_more_at_lower_quality(tmp_path):
+    source = _page(tmp_path, name="source", content="text")["source_rgb"]
+    low = _page(
+        tmp_path,
+        name="low",
+        content="text",
+        photometric=[{"kind": "jpeg", "params": {"quality": 20}}],
+    )
+    high = _page(
+        tmp_path,
+        name="high",
+        content="text",
+        photometric=[{"kind": "jpeg", "params": {"quality": 95}}],
+    )
+    low_err = np.abs(
+        low["image_rgb"].astype(np.int16) - source.astype(np.int16)
+    ).mean()
+    high_err = np.abs(
+        high["image_rgb"].astype(np.int16) - source.astype(np.int16)
+    ).mean()
     assert low_err > high_err > 0.0
 
 
-def test_moire_adds_periodic_interference_pattern():
-    page = _generate(
+def test_moire_adds_periodic_interference_pattern(tmp_path):
+    page = _page(
+        tmp_path,
         content="blank",
         photometric=[
             {
@@ -298,16 +384,27 @@ def test_moire_adds_periodic_interference_pattern():
                 },
             }
         ],
-    )[0]
-    image = page.image_rgb.astype(np.float64)
+    )
+    image = page["image_rgb"].astype(np.float64)
     assert image.std() > 10.0
     assert image.max() - image.min() > 40.0
-    assert abs(image.mean() - page.source_rgb.mean()) < 20.0
+    assert abs(image.mean() - page["source_rgb"].mean()) < 20.0
 
 
-def test_unknown_photometric_degradation_is_rejected():
-    with pytest.raises(ValueError, match="unknown photometric"):
-        _generate(photometric="blur")
+def test_unknown_photometric_degradation_is_rejected(tmp_path):
+    result = run_pyxis(
+        "synthetic",
+        "--output",
+        tmp_path / "bad",
+        "--photometric",
+        "blur",
+        "--width",
+        WIDTH,
+        "--height",
+        HEIGHT,
+    )
+    assert result.returncode != 0
+    assert "unknown photometric" in result.stderr.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -316,29 +413,27 @@ def test_unknown_photometric_degradation_is_rejected():
 
 
 def test_synthetic_dataset_writes_manifest_truth_and_enters_env(tmp_path):
-    out = tmp_path / "synth"
-    dataset = write_synthetic_dataset(
-        out,
+    pages, out, manifest = _synthetic_cli(
+        tmp_path,
         count=2,
         seed=21,
         content="mixed",
         geometry="homography",
         photometric=["shadow", "noise"],
-        width=WIDTH,
-        height=HEIGHT,
     )
+    manifest_path = out / "manifest.json"
 
-    manifest = json.loads(Path(dataset.manifest_path).read_text(encoding="utf-8"))
     assert manifest["version"] == 1
     assert len(manifest["entries"]) == 2
-    for entry in manifest["entries"]:
+    for page in pages:
+        entry = page["entry"]
         assert entry["synthetic"] is True
         assert entry["kind"] == "paired"
         assert entry["split"] == "train"
         assert entry["group"].startswith("synthetic/")
         assert "synthetic" in entry["source"].lower()
         assert entry["truth_path"].startswith("truth/")
-        truth = read_synthetic_truth(out / entry["truth_path"])
+        truth = page["truth"]
         assert truth["synthetic"] is True
         assert truth["id"] == entry["id"]
         assert truth["degradation_order"] == [
@@ -351,7 +446,7 @@ def test_synthetic_dataset_writes_manifest_truth_and_enters_env(tmp_path):
 
     prepared = tmp_path / "prepared"
     result = run_pyxis(
-        "prepare", "--manifest", dataset.manifest_path, "--output", prepared
+        "prepare", "--manifest", manifest_path, "--output", prepared
     )
     assert result.returncode == 0, result.stderr
 
@@ -365,10 +460,11 @@ def test_synthetic_dataset_writes_manifest_truth_and_enters_env(tmp_path):
     assert frozen["entries"] == []
 
     env = PyxisEnv.from_prepared(
-        manifest=dataset.manifest_path,
+        manifest=manifest_path,
         output_dir=prepared,
         split="train",
         mode="train",
+        reward_mode="paired",
         max_steps=3,
         preview_size=32,
     )
@@ -387,20 +483,20 @@ def test_synthetic_dataset_files_are_byte_reproducible(tmp_path):
         content="text",
         geometry="cylinder",
         photometric=["uneven_illumination", "jpeg"],
-        width=WIDTH,
-        height=HEIGHT,
     )
-    first = write_synthetic_dataset(tmp_path / "a", **kwargs)
-    second = write_synthetic_dataset(tmp_path / "b", **kwargs)
+    _pages_a, out_a, _manifest_a = _synthetic_cli(tmp_path, name="a", **kwargs)
+    _pages_b, out_b, _manifest_b = _synthetic_cli(tmp_path, name="b", **kwargs)
 
-    assert Path(first.manifest_path).read_bytes() == Path(second.manifest_path).read_bytes()
-    manifest = json.loads(Path(first.manifest_path).read_text(encoding="utf-8"))
+    assert (out_a / "manifest.json").read_bytes() == (
+        out_b / "manifest.json"
+    ).read_bytes()
+    manifest = json.loads((out_a / "manifest.json").read_text(encoding="utf-8"))
     for entry in manifest["entries"]:
-        assert (tmp_path / "a" / entry["truth_path"]).read_bytes() == (
-            tmp_path / "b" / entry["truth_path"]
+        assert (out_a / entry["truth_path"]).read_bytes() == (
+            out_b / entry["truth_path"]
         ).read_bytes()
-        assert (tmp_path / "a" / entry["path"]).read_bytes() == (
-            tmp_path / "b" / entry["path"]
+        assert (out_a / entry["path"]).read_bytes() == (
+            out_b / entry["path"]
         ).read_bytes()
 
 
@@ -441,19 +537,12 @@ def _real_paired_entry(tmp_path, entry_id, group, split=None, seed=0):
 
 
 def test_prepare_rejects_synthetic_entries_in_test_split(tmp_path):
-    dataset = write_synthetic_dataset(
-        tmp_path / "synth",
-        count=1,
-        seed=1,
-        content="text",
-        geometry="none",
-        width=WIDTH,
-        height=HEIGHT,
-        split="test",
+    _pages, out, _manifest = _synthetic_cli(
+        tmp_path, count=1, seed=1, content="text", geometry="none", split="test"
     )
     prepared = tmp_path / "prepared"
     result = run_pyxis(
-        "prepare", "--manifest", dataset.manifest_path, "--output", prepared
+        "prepare", "--manifest", out / "manifest.json", "--output", prepared
     )
     assert result.returncode != 0
     assert "synthetic" in result.stderr.lower()
@@ -461,71 +550,51 @@ def test_prepare_rejects_synthetic_entries_in_test_split(tmp_path):
 
 
 def test_prepare_rejects_group_mixing_synthetic_and_real_entries(tmp_path):
-    dataset = write_synthetic_dataset(
-        tmp_path / "synth",
-        count=1,
-        seed=2,
-        content="text",
-        geometry="none",
-        width=WIDTH,
-        height=HEIGHT,
+    _pages, out, manifest = _synthetic_cli(
+        tmp_path, count=1, seed=2, content="text", geometry="none"
     )
-    manifest = json.loads(Path(dataset.manifest_path).read_text(encoding="utf-8"))
+    manifest_path = out / "manifest.json"
     synthetic_group = manifest["entries"][0]["group"]
     manifest["entries"].append(
-        _real_paired_entry(tmp_path / "synth", "real-1", synthetic_group, seed=5)
+        _real_paired_entry(out, "real-1", synthetic_group, seed=5)
     )
-    Path(dataset.manifest_path).write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     result = run_pyxis(
-        "prepare", "--manifest", dataset.manifest_path, "--output", tmp_path / "prepared"
+        "prepare", "--manifest", manifest_path, "--output", tmp_path / "prepared"
     )
     assert result.returncode != 0
     assert "mixes synthetic and real" in result.stderr.lower()
 
 
 def test_prepare_rejects_tampered_synthetic_truth(tmp_path):
-    dataset = write_synthetic_dataset(
-        tmp_path / "synth",
-        count=1,
-        seed=3,
-        content="text",
-        geometry="none",
-        width=WIDTH,
-        height=HEIGHT,
+    _pages, out, manifest = _synthetic_cli(
+        tmp_path, count=1, seed=3, content="text", geometry="none"
     )
-    manifest = json.loads(Path(dataset.manifest_path).read_text(encoding="utf-8"))
-    truth_path = tmp_path / "synth" / manifest["entries"][0]["truth_path"]
+    manifest_path = out / "manifest.json"
+    truth_path = out / manifest["entries"][0]["truth_path"]
     truth_path.write_text(truth_path.read_text(encoding="utf-8") + " ", encoding="utf-8")
 
     result = run_pyxis(
-        "prepare", "--manifest", dataset.manifest_path, "--output", tmp_path / "prepared"
+        "prepare", "--manifest", manifest_path, "--output", tmp_path / "prepared"
     )
     assert result.returncode != 0
     assert "truth" in result.stderr.lower()
 
 
 def test_real_test_set_stays_independent_from_synthetic_train_entries(tmp_path):
-    dataset = write_synthetic_dataset(
-        tmp_path / "synth",
-        count=1,
-        seed=4,
-        content="text",
-        geometry="none",
-        width=WIDTH,
-        height=HEIGHT,
+    _pages, out, manifest = _synthetic_cli(
+        tmp_path, count=1, seed=4, content="text", geometry="none"
     )
-    manifest = json.loads(Path(dataset.manifest_path).read_text(encoding="utf-8"))
+    manifest_path = out / "manifest.json"
     manifest["entries"].append(
-        _real_paired_entry(
-            tmp_path / "synth", "real-test", "real-doc-a", split="test", seed=7
-        )
+        _real_paired_entry(out, "real-test", "real-doc-a", split="test", seed=7)
     )
-    Path(dataset.manifest_path).write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     prepared = tmp_path / "prepared"
     result = run_pyxis(
-        "prepare", "--manifest", dataset.manifest_path, "--output", prepared
+        "prepare", "--manifest", manifest_path, "--output", prepared
     )
     assert result.returncode == 0, result.stderr
 
@@ -538,27 +607,27 @@ def test_real_test_set_stays_independent_from_synthetic_train_entries(tmp_path):
 
 
 def test_synthetic_pages_support_tool_contract_property_tests(tmp_path):
-    dataset = write_synthetic_dataset(
-        tmp_path / "synth",
+    _pages, out, _manifest = _synthetic_cli(
+        tmp_path,
         count=1,
         seed=6,
         content="text",
         geometry="homography",
         photometric=["shadow", "noise"],
-        width=WIDTH,
-        height=HEIGHT,
     )
+    manifest_path = out / "manifest.json"
     prepared = tmp_path / "prepared"
     result = run_pyxis(
-        "prepare", "--manifest", dataset.manifest_path, "--output", prepared
+        "prepare", "--manifest", manifest_path, "--output", prepared
     )
     assert result.returncode == 0, result.stderr
 
     env = PyxisEnv.from_prepared(
-        manifest=dataset.manifest_path,
+        manifest=manifest_path,
         output_dir=prepared,
         split="train",
         mode="train",
+        reward_mode="paired",
         max_steps=4,
         preview_size=32,
     )
@@ -567,3 +636,106 @@ def test_synthetic_pages_support_tool_contract_property_tests(tmp_path):
     assert info["action_status"] in {"improved", "converged", "not_applicable"}
     assert info["degradation_after"]["total"] <= info["degradation_before"]["total"]
     assert env.observation_space.contains(obs)
+
+
+# ---------------------------------------------------------------------------
+# Slice 6: Chinese textbook content and low-cue / misuse / extreme scenarios
+# ---------------------------------------------------------------------------
+
+
+def test_chinese_textbook_content_is_generated_reproducibly(tmp_path):
+    first = _page(tmp_path, name="first", seed=17, content="chinese_text")
+    second = _page(tmp_path, name="second", seed=17, content="chinese_text")
+
+    assert first["content"] == "chinese_text"
+    assert first["source_rgb"].shape == (HEIGHT, WIDTH, 3)
+    assert np.array_equal(first["source_rgb"], second["source_rgb"])
+    assert first["source_rgb"].mean() > 150
+    assert first["source_rgb"].min() < 80
+    assert first["truth"]["content"] == "chinese_text"
+
+    _pages, out, _manifest = _synthetic_cli(
+        tmp_path,
+        name="chinese",
+        count=1,
+        seed=17,
+        content="chinese_text",
+        geometry="none",
+    )
+    manifest_path = out / "manifest.json"
+    prepared = tmp_path / "prepared"
+    result = run_pyxis(
+        "prepare", "--manifest", manifest_path, "--output", prepared
+    )
+    assert result.returncode == 0, result.stderr
+    env = PyxisEnv.from_prepared(
+        manifest=manifest_path,
+        output_dir=prepared,
+        split="train",
+        mode="train",
+        reward_mode="paired",
+        max_steps=2,
+        preview_size=32,
+    )
+    obs, info = env.reset()
+    assert info["sample_id"].startswith("synthetic-")
+    assert env.observation_space.contains(obs)
+
+
+def test_scenario_presets_cover_low_cue_misuse_and_extreme(tmp_path):
+    low_cue = _page(
+        tmp_path,
+        name="low_cue",
+        seed=5,
+        content="text",
+        geometry="homography",
+        scenario="low_cue",
+    )
+    misuse = _page(
+        tmp_path,
+        name="misuse",
+        seed=5,
+        content="text",
+        geometry="cylinder",
+        scenario="misuse",
+    )
+    extreme = _page(
+        tmp_path,
+        name="extreme",
+        seed=5,
+        content="text",
+        geometry="cylinder",
+        scenario="extreme",
+    )
+    normal = _page(
+        tmp_path,
+        name="normal",
+        seed=5,
+        content="text",
+        geometry="cylinder",
+        scenario="normal",
+    )
+
+    assert low_cue["truth"]["scenario"]["name"] == "low_cue"
+    assert low_cue["truth"]["degradation_order"][-1] == "scenario:low_cue"
+    assert low_cue["image_rgb"][:4, :4].mean() > 150
+    assert misuse["truth"]["scenario"]["misuse"]["kind"] == "ridge_only_shading"
+    assert extreme["truth"]["scenario"]["extreme"]["noise_sigma"] > 0
+    assert extreme["truth"]["degradation_order"][-1] == "scenario:extreme"
+    assert not np.array_equal(extreme["image_rgb"], normal["image_rgb"])
+
+    _pages, out, manifest = _synthetic_cli(
+        tmp_path,
+        name="scenario",
+        count=1,
+        seed=5,
+        content="text",
+        geometry="cylinder",
+        scenario="extreme",
+    )
+    assert manifest["entries"][0]["id"].endswith("-extreme")
+    prepared = tmp_path / "prepared"
+    result = run_pyxis(
+        "prepare", "--manifest", out / "manifest.json", "--output", prepared
+    )
+    assert result.returncode == 0, result.stderr

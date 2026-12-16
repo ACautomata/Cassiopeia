@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 from pyxis.adapters.photometric import (
-    content_penalty,
-    op_contrast_stretch,
-    op_denoise,
-    op_illumination_flatten,
-    page_region_mask,
+    ContentPenaltyMeasure,
+    PageRegionMask,
+    PhotometricOps,
 )
+from pyxis.adapters.tools.contract import ToolContract
 from pyxis.core.actions import ActionStatus, RestorationAction
-from pyxis.core.degradation import RemainingDegradation
-from pyxis.core.tools import ToolOutcome, ToolReport
+from pyxis.core.tools import ToolOutcome
 
 
 class PhotometricRestorationTool:
@@ -19,11 +17,12 @@ class PhotometricRestorationTool:
 
     Applicable domain: document pages with an estimable paper background. The
     tool never changes geometry, never reads a clean reference, and only
-    commits a candidate plan when it strictly lowers total remaining
-    degradation while keeping the content-preservation penalty within limit.
-    Clean or already-processed pages report ``converged``; pages outside the
-    domain or candidates that would harm content report ``not_applicable`` and
-    return the original plan unchanged.
+    commits a candidate plan when it strictly lowers the unified restoration
+    target (geometry, photometric and content) while keeping the
+    content-preservation penalty within limit. Clean or already-processed
+    pages report ``converged``; pages outside the domain or candidates that
+    would harm content report ``not_applicable`` and return the original plan
+    unchanged.
     """
 
     action = RestorationAction.PHOTO
@@ -32,16 +31,21 @@ class PhotometricRestorationTool:
         self,
         renderer,
         estimator,
+        target,
         *,
         config=None,
         convergence_threshold: float = 0.05,
         min_improvement: float = 1e-3,
+        content_limit: float = 0.05,
     ):
         self.renderer = renderer
         self.estimator = estimator
+        self.contract = ToolContract(
+            target, min_improvement=min_improvement, content_limit=content_limit
+        )
         self.config = config
         self.convergence_threshold = float(convergence_threshold)
-        self.min_improvement = float(min_improvement)
+        self._content_measure = ContentPenaltyMeasure()
 
     def _candidate_ops(self, parts: dict):
         ops = []
@@ -49,11 +53,11 @@ class PhotometricRestorationTool:
             parts["unevenness"] > self._threshold("unevenness_threshold", 0.04)
             or parts["paper"] > self._threshold("paper_threshold", 0.04)
         ):
-            ops.append(op_illumination_flatten())
+            ops.append(PhotometricOps.illumination_flatten())
         if parts["noise"] > self._threshold("noise_threshold", 0.012):
-            ops.append(op_denoise())
+            ops.append(PhotometricOps.denoise())
         if parts["contrast"] > self._threshold("contrast_threshold", 0.04):
-            ops.append(op_contrast_stretch())
+            ops.append(PhotometricOps.contrast_stretch())
         return ops
 
     def _threshold(self, key: str, default: float) -> float:
@@ -63,43 +67,33 @@ class PhotometricRestorationTool:
 
     def apply(self, state) -> ToolOutcome:
         current_page = self.renderer.render(state.original, state.plan)
-        region_mask = page_region_mask(current_page, self.config)
+        region_mask = PageRegionMask.of(current_page, self.config)
         parts = self.estimator.components(current_page)
-        before = RemainingDegradation(photometric=float(parts["total"]))
+        before = self.contract.measure(current_page, state.original)
 
         if not parts.get("applicable", True):
-            return ToolOutcome(
+            return ToolOutcome.of(
                 state.plan,
-                ToolReport(
-                    status=ActionStatus.NOT_APPLICABLE,
-                    reason="no_estimable_paper_background",
-                    degradation_before=before,
-                    degradation_after=before,
-                ),
+                ActionStatus.NOT_APPLICABLE,
+                "no_estimable_paper_background",
+                before,
+                before,
             )
 
         if before.photometric <= self.convergence_threshold:
             reason = "already_processed" if state.plan.has_photometric() else "already_clean"
-            return ToolOutcome(
-                state.plan,
-                ToolReport(
-                    status=ActionStatus.CONVERGED,
-                    reason=reason,
-                    degradation_before=before,
-                    degradation_after=before,
-                ),
+            return ToolOutcome.of(
+                state.plan, ActionStatus.CONVERGED, reason, before, before
             )
 
         needed = self._candidate_ops(parts)
         if not needed:
-            return ToolOutcome(
+            return ToolOutcome.of(
                 state.plan,
-                ToolReport(
-                    status=ActionStatus.NOT_APPLICABLE,
-                    reason="no_supported_photometric_degradation",
-                    degradation_before=before,
-                    degradation_after=before,
-                ),
+                ActionStatus.NOT_APPLICABLE,
+                "no_supported_photometric_degradation",
+                before,
+                before,
             )
 
         candidates = [needed]
@@ -111,46 +105,42 @@ class PhotometricRestorationTool:
 
         content_limit = self._threshold("content_limit", 0.02)
         best_after = None
+        best_penalty = 0.0
         content_blocked = False
         for ops in candidates:
             candidate_plan = state.plan
             for op in ops:
                 candidate_plan = candidate_plan.append(op)
             candidate_page = self.renderer.render(state.original, candidate_plan)
-            candidate_parts = self.estimator.components(candidate_page)
-            penalty = content_penalty(
+            penalty = self._content_measure.penalty(
                 current_page, candidate_page, region_mask=region_mask, config=self.config
             )
-            after = RemainingDegradation(
-                photometric=float(candidate_parts["total"]), content=float(penalty)
-            )
+            after = self.contract.measure(candidate_page, state.original)
             if best_after is None or after.total < best_after.total:
                 best_after = after
+                best_penalty = float(penalty)
             if penalty > content_limit:
                 content_blocked = True
                 continue
-            if after.improved_over(before, self.min_improvement):
-                return ToolOutcome(
+            accepted, _decision_reason = self.contract.decide(before, after)
+            if accepted:
+                return ToolOutcome.of(
                     candidate_plan,
-                    ToolReport(
-                        status=ActionStatus.IMPROVED,
-                        reason="photometric_restored",
-                        degradation_before=before,
-                        degradation_after=after,
-                    ),
+                    ActionStatus.IMPROVED,
+                    "photometric_restored",
+                    before,
+                    after,
                 )
 
         reason = (
             "content_preservation_violated"
-            if content_blocked and best_after is not None and best_after.content > content_limit
+            if content_blocked and best_penalty > content_limit
             else "no_reliable_improvement"
         )
-        return ToolOutcome(
+        return ToolOutcome.of(
             state.plan,
-            ToolReport(
-                status=ActionStatus.NOT_APPLICABLE,
-                reason=reason,
-                degradation_before=before,
-                degradation_after=best_after if best_after is not None else before,
-            ),
+            ActionStatus.NOT_APPLICABLE,
+            reason,
+            before,
+            before,
         )

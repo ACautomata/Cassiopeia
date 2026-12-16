@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 
+from cassiopeia.geom.homography import detect_page_boundary
+from cassiopeia.synth import generate_pages
 from cassiopeia.synth.page import render_flat_page
 from pyxis.env import PyxisEnv
 
@@ -61,8 +64,6 @@ def test_photo_improves_uneven_low_contrast_monochrome_page():
     assert env.observation_space.contains(obs)
 
     # Independent content check: ink stays ink and contrast actually recovers.
-    import cv2
-
     before_gray = _gray(page)
     after_gray = _gray(info["final_page"])
     local_before = cv2.GaussianBlur(before_gray, (0, 0), 15.0)
@@ -216,8 +217,6 @@ def test_photo_improves_degraded_photo_page_without_flattening_photo():
     assert rel_after >= 0.8 * rel_before
 
     # Text ink above the photo is retained.
-    import cv2
-
     before_gray = _gray(page)
     after_gray = _gray(final)
     local_before = cv2.GaussianBlur(before_gray, (0, 0), 15.0)
@@ -253,8 +252,6 @@ def test_photo_improves_extreme_degradation_page_and_preserves_ink():
         < info["degradation_before"]["photometric"]
     )
     assert info["degradation_after"]["content"] <= 0.05
-    import cv2
-
     before_gray = _gray(page)
     after_gray = _gray(info["final_page"])
     local_before = cv2.GaussianBlur(before_gray, (0, 0), 15.0)
@@ -265,9 +262,6 @@ def test_photo_improves_extreme_degradation_page_and_preserves_ink():
 
 
 def test_photo_does_not_change_geometry_and_is_mode_independent():
-    from cassiopeia.geom.homography import detect_page_boundary
-    from cassiopeia.synth import generate_pages
-
     base = generate_pages(family="homography", pages=1, seed=0, content="text")[0].image_rgb
     field = _illumination_field(640, 480, lo=0.55, hi=1.0)
     img = base.astype(np.float32) * field[..., None]
@@ -302,8 +296,6 @@ def test_photo_does_not_change_geometry_and_is_mode_independent():
 
 
 def _faint_ink_page():
-    import cv2
-
     height, width = 420, 320
     img = np.full((height, width, 3), 250, np.uint8)
     for y in range(40, 380, 40):
@@ -334,8 +326,6 @@ def _large_photo_page():
 
 
 def test_photo_preserves_faint_ink_text():
-    import cv2
-
     page = _faint_ink_page()
     env = _env(page)
     env.reset()

@@ -12,31 +12,34 @@ from torch.distributions import Categorical
 from pyxis.core.actions import NUM_ACTIONS
 
 
-def _to_tensor(value) -> torch.Tensor:
-    if isinstance(value, torch.Tensor):
-        return value
-    return torch.as_tensor(np.asarray(value))
-
-
-def observations_to_tensors(
-    observation: Mapping[str, np.ndarray],
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+class ObservationTensors:
     """Convert a single or batched observation dict into model input tensors."""
-    preview = _to_tensor(observation["preview"]).float()
-    if preview.ndim == 3:
-        preview = preview.unsqueeze(0)
-    preview = preview.permute(0, 3, 1, 2)
 
-    history = _to_tensor(observation["action_history"]).float()
-    if history.ndim == 2:
-        history = history.unsqueeze(0)
-    history = history.reshape(history.shape[0], -1)
+    @staticmethod
+    def to_tensor(value) -> torch.Tensor:
+        if isinstance(value, torch.Tensor):
+            return value
+        return torch.as_tensor(np.asarray(value))
 
-    remaining = _to_tensor(observation["remaining_steps"]).float()
-    if remaining.ndim == 1:
-        remaining = remaining.unsqueeze(0)
-    remaining = remaining.reshape(remaining.shape[0], -1)
-    return preview, history, remaining
+    @classmethod
+    def from_observation(
+        cls, observation: Mapping[str, np.ndarray]
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        preview = cls.to_tensor(observation["preview"]).float()
+        if preview.ndim == 3:
+            preview = preview.unsqueeze(0)
+        preview = preview.permute(0, 3, 1, 2)
+
+        history = cls.to_tensor(observation["action_history"]).float()
+        if history.ndim == 2:
+            history = history.unsqueeze(0)
+        history = history.reshape(history.shape[0], -1)
+
+        remaining = cls.to_tensor(observation["remaining_steps"]).float()
+        if remaining.ndim == 1:
+            remaining = remaining.unsqueeze(0)
+        remaining = remaining.reshape(remaining.shape[0], -1)
+        return preview, history, remaining
 
 
 class VisualActorCritic(nn.Module):
@@ -94,7 +97,7 @@ class VisualActorCritic(nn.Module):
         }
 
     def forward(self, observation: Mapping[str, np.ndarray]):
-        preview, history, remaining = observations_to_tensors(observation)
+        preview, history, remaining = ObservationTensors.from_observation(observation)
         features = self.trunk(
             torch.cat(
                 [self.visual(preview), self.history(history), self.remaining(remaining)],

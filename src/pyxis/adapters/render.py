@@ -5,24 +5,27 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from pyxis.adapters.crease import crease_sampling
-from pyxis.adapters.photometric import apply_photometric_op
-from pyxis.adapters.unroll import unroll_sampling
+from pyxis.adapters.crease import CreaseSampling
+from pyxis.adapters.photometric import PhotometricOpRenderer
+from pyxis.adapters.unroll import UnrollSampling
 from pyxis.core.plan import GeometryOp, PhotometricOp, RestorationPlan
 
 
-def _apply_homography(matrix: np.ndarray, map_x: np.ndarray, map_y: np.ndarray):
-    den = matrix[2, 0] * map_x + matrix[2, 1] * map_y + matrix[2, 2]
-    den = np.where(np.abs(den) < 1e-12, 1e-12, den)
-    x = (matrix[0, 0] * map_x + matrix[0, 1] * map_y + matrix[0, 2]) / den
-    y = (matrix[1, 0] * map_x + matrix[1, 1] * map_y + matrix[1, 2]) / den
-    return x, y
-
-
 class Cv2PageRenderer:
+    """Render page previews and final pages from the original page and plan."""
+
     def __init__(self, preview_size: int = 64, photometric_config=None):
         self.preview_size = int(preview_size)
         self.photometric_config = photometric_config
+        self._photometric_renderer = PhotometricOpRenderer()
+
+    @staticmethod
+    def _apply_homography(matrix: np.ndarray, map_x: np.ndarray, map_y: np.ndarray):
+        den = matrix[2, 0] * map_x + matrix[2, 1] * map_y + matrix[2, 2]
+        den = np.where(np.abs(den) < 1e-12, 1e-12, den)
+        x = (matrix[0, 0] * map_x + matrix[0, 1] * map_y + matrix[0, 2]) / den
+        y = (matrix[1, 0] * map_x + matrix[1, 1] * map_y + matrix[1, 2]) / den
+        return x, y
 
     def _render_geometry(self, page: np.ndarray, geometry_ops) -> np.ndarray:
         if not geometry_ops:
@@ -56,12 +59,12 @@ class Cv2PageRenderer:
                     inv = np.linalg.inv(op.as_matrix())
                 except np.linalg.LinAlgError as exc:
                     raise ValueError("singular homography in restoration plan") from exc
-                map_x, map_y = _apply_homography(inv, map_x, map_y)
+                map_x, map_y = self._apply_homography(inv, map_x, map_y)
             elif op.kind == "unroll":
-                sampling = unroll_sampling(op)
+                sampling = UnrollSampling.from_op(op)
                 map_x, map_y = sampling.index_map(map_x, map_y)
             elif op.kind == "crease":
-                sampling = crease_sampling(op)
+                sampling = CreaseSampling.from_op(op)
                 map_x, map_y = sampling.index_map(map_x, map_y)
             else:
                 raise ValueError(f"unknown geometry op kind {op.kind!r}")
@@ -82,7 +85,9 @@ class Cv2PageRenderer:
             elif isinstance(op, PhotometricOp):
                 page = self._render_geometry(page, pending_geometry)
                 pending_geometry = []
-                page = apply_photometric_op(page, op, self.photometric_config)
+                page = self._photometric_renderer.apply(
+                    page, op, self.photometric_config
+                )
             else:
                 raise NotImplementedError(f"unsupported plan op {op!r}")
         return self._render_geometry(page, pending_geometry)

@@ -73,6 +73,7 @@ class DataEntry:
     synthetic: bool = False
     truth_path: str | None = None
     truth_checksum: str | None = None
+    source_id: str | None = None
 
     def validate(self) -> None:
         for field_name in _REQUIRED_TEXT_FIELDS:
@@ -131,55 +132,55 @@ class DataEntry:
         return self.license_status is LicenseStatus.GATED and not self.confirmed
 
 
-def deterministic_split(group: str) -> Split:
-    """Stable group-to-split assignment independent of manifest order."""
-    digest = hashlib.sha256(group.encode("utf-8")).digest()
-    bucket = int.from_bytes(digest[:8], "big") % 100
-    if bucket < 70:
-        return Split.TRAIN
-    if bucket < 85:
-        return Split.VAL
-    return Split.TEST
-
-
-def assign_group_splits(
-    entries: list[DataEntry], frozen_groups: set[str] | None = None
-) -> dict[str, Split]:
-    """Assign every active group to exactly one split.
+class GroupSplitPlanner:
+    """Deterministic group-to-split assignment independent of manifest order.
 
     Explicit per-entry splits must agree within a group; otherwise the group
     split comes from a stable hash of the group key. Frozen test groups may
     never move out of the test split.
     """
-    active = [
-        entry
-        for entry in entries
-        if entry.usage is Usage.TRAIN and not entry.is_pending_confirmation
-    ]
-    explicit: dict[str, set[Split]] = {}
-    for entry in active:
-        if entry.split is not None:
-            explicit.setdefault(entry.group, set()).add(entry.split)
-    for group, values in explicit.items():
-        if len(values) > 1:
-            names = ", ".join(sorted(split.value for split in values))
-            raise DataError(
-                f"group {group!r} is assigned to multiple splits ({names}); "
-                "a group must stay within one split"
-            )
-    result: dict[str, Split] = {}
-    for group in sorted({entry.group for entry in active}):
-        if group in explicit:
-            result[group] = next(iter(explicit[group]))
-        else:
-            result[group] = deterministic_split(group)
-    for group in sorted(frozen_groups or ()):
-        if group in result and result[group] is not Split.TEST:
-            raise DataError(
-                f"frozen test group {group!r} cannot be assigned to split "
-                f"{result[group].value!r}"
-            )
-    return result
+
+    def split_for_group(self, group: str) -> Split:
+        digest = hashlib.sha256(group.encode("utf-8")).digest()
+        bucket = int.from_bytes(digest[:8], "big") % 100
+        if bucket < 70:
+            return Split.TRAIN
+        if bucket < 85:
+            return Split.VAL
+        return Split.TEST
+
+    def assign(
+        self, entries: list[DataEntry], frozen_groups: set[str] | None = None
+    ) -> dict[str, Split]:
+        active = [
+            entry
+            for entry in entries
+            if entry.usage is Usage.TRAIN and not entry.is_pending_confirmation
+        ]
+        explicit: dict[str, set[Split]] = {}
+        for entry in active:
+            if entry.split is not None:
+                explicit.setdefault(entry.group, set()).add(entry.split)
+        for group, values in explicit.items():
+            if len(values) > 1:
+                names = ", ".join(sorted(split.value for split in values))
+                raise DataError(
+                    f"group {group!r} is assigned to multiple splits ({names}); "
+                    "a group must stay within one split"
+                )
+        result: dict[str, Split] = {}
+        for group in sorted({entry.group for entry in active}):
+            if group in explicit:
+                result[group] = next(iter(explicit[group]))
+            else:
+                result[group] = self.split_for_group(group)
+        for group in sorted(frozen_groups or ()):
+            if group in result and result[group] is not Split.TEST:
+                raise DataError(
+                    f"frozen test group {group!r} cannot be assigned to split "
+                    f"{result[group].value!r}"
+                )
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,3 +219,18 @@ class PairedSample:
     checksum: str
     reference_checksum: str
     synthetic: bool = False
+
+    def without_reference(self) -> UnpairedSample:
+        """Return the reference-free view used by unpaired environments."""
+        return UnpairedSample(
+            id=self.id,
+            kind=self.kind,
+            group=self.group,
+            split=self.split,
+            frozen=self.frozen,
+            image=self.image,
+            source=self.source,
+            license=self.license,
+            checksum=self.checksum,
+            synthetic=self.synthetic,
+        )

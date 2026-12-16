@@ -8,6 +8,7 @@ single trajectory never mixes the two.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Mapping, Protocol
 
 import numpy as np
@@ -15,6 +16,13 @@ import numpy as np
 from pyxis.core.actions import RestorationAction
 from pyxis.core.degradation import RemainingDegradation
 from pyxis.core.plan import RestorationPlan
+
+
+class RewardMode(str, Enum):
+    """Terminal reward mode selected per trajectory."""
+
+    PAIRED = "paired"
+    UNPAIRED = "unpaired"
 
 
 @dataclass(frozen=True)
@@ -79,20 +87,6 @@ class UnpairedDegradationEstimator(Protocol):
         *,
         original: np.ndarray | None = None,
     ) -> RemainingDegradation: ...
-
-
-class ZeroTerminalReward:
-    """Placeholder terminal reward for the minimal environment slice."""
-
-    requires_reference = False
-
-    def evaluate(self, **kwargs) -> RewardBreakdown:
-        return RewardBreakdown(
-            total=0.0, quality_gain=0.0, step_cost=0.0, components={}
-        )
-
-    def terminal_reward(self, **kwargs) -> float:
-        return 0.0
 
 
 class UnpairedTerminalReward:

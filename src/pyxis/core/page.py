@@ -10,12 +10,6 @@ from pyxis.core.actions import RestorationAction
 from pyxis.core.plan import RestorationPlan
 
 
-def _readonly_copy(image: np.ndarray) -> np.ndarray:
-    arr = np.array(image, dtype=np.uint8, copy=True)
-    arr.setflags(write=False)
-    return arr
-
-
 @dataclass(frozen=True)
 class PageState:
     """Rich page-state model for one restoration trajectory.
@@ -32,10 +26,16 @@ class PageState:
     steps_used: int = 0
 
     def __post_init__(self):
-        object.__setattr__(self, "original", _readonly_copy(self.original))
+        object.__setattr__(self, "original", self._readonly_copy(self.original))
         preview = np.array(self.preview, dtype=np.float32, copy=True)
         preview.setflags(write=False)
         object.__setattr__(self, "preview", preview)
+
+    @staticmethod
+    def _readonly_copy(image: np.ndarray) -> np.ndarray:
+        arr = np.array(image, dtype=np.uint8, copy=True)
+        arr.setflags(write=False)
+        return arr
 
     def with_action(
         self,

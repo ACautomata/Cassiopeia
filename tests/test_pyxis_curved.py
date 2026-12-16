@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+import cv2
 import numpy as np
 import pytest
 
-from cassiopeia.synth import generate_pages
+from cassiopeia.synth import deform, generate_pages
 from cassiopeia.synth.page import render_flat_page
 from pyxis.env import PyxisEnv
 
@@ -137,8 +138,6 @@ def test_curved_not_applicable_on_low_cue_page():
 
 
 def _extreme_curved_page():
-    from cassiopeia.synth import deform
-
     width, height = 480, 640
     params = {"radius_ratio": 0.45, "depth_ratio": 1.3, "fill": 1.0}
     radius = params["radius_ratio"] * width
@@ -173,8 +172,6 @@ def test_curved_extreme_page_is_monotonic_or_not_applicable():
 
 
 def test_curved_final_page_and_preview_rebuilt_from_original_and_plan():
-    import cv2
-
     page = _curved_page("cylinder")
     env = _env(page)
     env.reset()

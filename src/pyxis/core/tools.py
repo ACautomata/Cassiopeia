@@ -24,30 +24,27 @@ class ToolOutcome:
     plan: RestorationPlan
     report: ToolReport
 
+    @classmethod
+    def of(
+        cls,
+        plan: RestorationPlan,
+        status: ActionStatus,
+        reason: str,
+        before: RemainingDegradation,
+        after: RemainingDegradation,
+    ) -> "ToolOutcome":
+        return cls(
+            plan,
+            ToolReport(
+                status=status,
+                reason=reason,
+                degradation_before=before,
+                degradation_after=after,
+            ),
+        )
+
 
 class RestorationTool(Protocol):
     action: RestorationAction
 
     def apply(self, state: PageState) -> ToolOutcome: ...
-
-
-class UnavailableTool:
-    """Placeholder tool for actions not implemented in this slice."""
-
-    def __init__(self, action: RestorationAction, reason: str = "action_not_implemented"):
-        self.action = action
-        self.reason = reason
-
-    def apply(self, state: PageState) -> ToolOutcome:
-        from pyxis.core.degradation import RemainingDegradation
-
-        deg = RemainingDegradation()
-        return ToolOutcome(
-            plan=state.plan,
-            report=ToolReport(
-                status=ActionStatus.NOT_APPLICABLE,
-                reason=self.reason,
-                degradation_before=deg,
-                degradation_after=deg,
-            ),
-        )

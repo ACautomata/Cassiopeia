@@ -1,4 +1,4 @@
-"""Remaining-degradation estimator adapter (geometric component for this slice)."""
+"""Remaining-degradation estimators and the unified restoration target."""
 
 from __future__ import annotations
 
@@ -6,17 +6,19 @@ import math
 
 import numpy as np
 
-from cassiopeia.cues import CueResult, get_backend
 from cassiopeia.geom.crease import detect_crease_evidence
 from cassiopeia.geom.homography import detect_page_boundary, order_quad
 from cassiopeia.geom.unroll import extract_boundary_curves
+from pyxis.adapters.content import ContentPreservation
+from pyxis.adapters.cues import CueExtractor
+from pyxis.adapters.photometric import PhotometricDegradationAnalyzer
 from pyxis.core.degradation import RemainingDegradation
 
 
 class BoundaryDegradationEstimator:
     """Estimate geometric degradation from the page boundary.
 
-    Two complementary cues are combined (higher wins):
+    Three complementary cues are combined (higher wins):
 
     * planar perspective deviation: the detected page-boundary quad's corner
       deviation from the output frame;
@@ -32,21 +34,14 @@ class BoundaryDegradationEstimator:
 
     def __init__(self, config=None):
         self.config = config
-        self._cue_backend = None
-
-    def _cues(self, page_rgb: np.ndarray):
-        if self._cue_backend is None:
-            self._cue_backend = get_backend(cfg=self.config)
-        bgr = np.ascontiguousarray(np.asarray(page_rgb)[:, :, :3][:, :, ::-1])
-        try:
-            return self._cue_backend.extract(bgr, self.config)
-        except Exception:
-            return CueResult(backend=getattr(self._cue_backend, "name", "unknown"))
+        self._cue_extractor = CueExtractor(config)
 
     def crease_evidence(self, page_rgb: np.ndarray) -> float:
         """Crease-specific geometric evidence (0 when no crease is detected)."""
         rgb = np.asarray(page_rgb)
-        evidence = detect_crease_evidence(rgb, self._cues(rgb), self.config)
+        evidence = detect_crease_evidence(
+            rgb, self._cue_extractor.extract(rgb), self.config
+        )
         if not evidence.get("crease_detected"):
             return 0.0
         value = max(
@@ -92,18 +87,56 @@ class PhotometricDegradationEstimator:
 
     The photometric component is the sum of illumination unevenness, contrast
     deficit, paper brightness deficit and paper noise. Content penalty is not
-    an absolute page property; it is computed by the photo tool relative to the
-    page before the candidate is applied.
+    an absolute page property; it is computed by the unified restoration target
+    relative to the original page.
     """
 
     def __init__(self, config=None):
         self.config = config
+        self._analyzer = PhotometricDegradationAnalyzer()
 
     def components(self, page_rgb: np.ndarray) -> dict:
-        from pyxis.adapters.photometric import photometric_degradation
-
-        return photometric_degradation(page_rgb, config=self.config)
+        return self._analyzer.measure(page_rgb, config=self.config)
 
     def estimate(self, page_rgb: np.ndarray) -> RemainingDegradation:
         parts = self.components(page_rgb)
         return RemainingDegradation(photometric=float(parts["total"]))
+
+
+class RestorationTarget:
+    """The single restoration objective shared by every tool and unpaired reward.
+
+    The target is the sum of remaining geometric degradation, remaining
+    photometric degradation and a content-preservation penalty relative to the
+    original page. Tools may only commit a candidate that strictly lowers this
+    total without damaging content.
+    """
+
+    def __init__(
+        self,
+        boundary_estimator: BoundaryDegradationEstimator | None = None,
+        photometric_estimator: PhotometricDegradationEstimator | None = None,
+        content_preservation: ContentPreservation | None = None,
+    ):
+        self.boundary_estimator = boundary_estimator or BoundaryDegradationEstimator()
+        self.photometric_estimator = (
+            photometric_estimator or PhotometricDegradationEstimator()
+        )
+        self.content_preservation = content_preservation or ContentPreservation()
+
+    def measure(
+        self, page, *, original=None
+    ) -> RemainingDegradation:
+        rgb = np.asarray(page)
+        geometry = self.boundary_estimator.estimate(rgb).geometry
+        photometric = self.photometric_estimator.estimate(rgb).photometric
+        content = (
+            0.0
+            if original is None
+            else self.content_preservation.penalty(np.asarray(original), rgb)
+        )
+        return RemainingDegradation(
+            geometry=float(geometry),
+            photometric=float(photometric),
+            content=float(content),
+        )
