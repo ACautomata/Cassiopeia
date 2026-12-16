@@ -114,6 +114,12 @@ def load_checkpoint_policy(path) -> LoadedPolicy:
         raise CheckpointError(
             f"checkpoint {checkpoint_path}: missing required 'format' field"
         )
+    if format_name not in _LOADERS:
+        # Let optional policy packages register their own checkpoint formats.
+        try:
+            import pyxis.policies.checkpoint  # noqa: F401
+        except ImportError:
+            pass
     loader = _LOADERS.get(format_name)
     if loader is None:
         formats = ", ".join(registered_checkpoint_formats()) or "(none)"

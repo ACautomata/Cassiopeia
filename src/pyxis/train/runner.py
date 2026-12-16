@@ -1,0 +1,441 @@
+"""Training use case: data loading, PPO loop, artifacts, checkpoint and report."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from pyxis.adapters.datasets import (
+    ensure_output_outside_git,
+    load_prepared_samples,
+)
+from pyxis.core.actions import ACTION_LABELS, RestorationAction
+from pyxis.core.data import DataError
+from pyxis.env import PyxisEnv
+from pyxis.policies.checkpoint import load_checkpoint, save_checkpoint
+from pyxis.policies.visual import VisualActorCritic
+from pyxis.train.config import RESUME_COMPAT_FIELDS, TrainConfig
+from pyxis.train.ppo import collect_rollout, ppo_update
+
+SMOKE_DISCLAIMER = (
+    "Smoke run only: this run verifies that the training loop executes end to end "
+    "(reset, fixed-step sampling, PPO update, checkpoint save/load, inference nop "
+    "termination and report export). It does not claim convergence or that the "
+    "policy is better than baselines or the existing Cassiopeia pipeline."
+)
+TRAIN_DISCLAIMER = (
+    "Training run report: this run records the training loop and its metrics. "
+    "It does not claim convergence or that the policy is better than baselines or "
+    "the existing Cassiopeia pipeline."
+)
+
+
+def _sha256_file(path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _seed_everything(seed: int) -> None:
+    random.seed(int(seed))
+    np.random.seed(int(seed))
+    torch.manual_seed(int(seed))
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _checkpoint_metadata(
+    *,
+    iteration: int,
+    global_step: int,
+    best_reward,
+    config: TrainConfig,
+    manifest_checksum: str,
+    rng: np.random.Generator,
+) -> dict:
+    return {
+        "iteration": int(iteration),
+        "global_step": int(global_step),
+        "best_reward": best_reward,
+        "config": config.to_dict(),
+        "manifest_checksum": manifest_checksum,
+        "rng": {
+            "torch": torch.get_rng_state(),
+            "numpy": rng.bit_generator.state,
+            "python": random.getstate(),
+        },
+    }
+
+
+def _run_inference_check(samples, policy, config: TrainConfig) -> dict:
+    """Reloaded policy rollout in inference mode plus explicit nop termination."""
+    env = PyxisEnv(
+        samples=samples,
+        mode="inference",
+        max_steps=config.max_steps,
+        preview_size=config.preview_size,
+        reward_mode=config.reward_mode,
+        step_cost=config.step_cost,
+    )
+    obs, info = env.reset(page_index=0)
+    actions: list[str] = []
+    statuses: list[str] = []
+    reward = 0.0
+    step_info: dict = {}
+    while True:
+        action = policy.select_action(obs, deterministic=True)
+        obs, reward, terminated, truncated, step_info = env.step(action)
+        actions.append(step_info["action"])
+        statuses.append(step_info["action_status"])
+        if terminated or truncated:
+            break
+    policy_result = {
+        "sample_id": info.get("sample_id"),
+        "actions": actions,
+        "action_statuses": statuses,
+        "steps_used": step_info["steps_used"],
+        "termination_reason": step_info["termination_reason"],
+        "reward": float(reward),
+        "reward_components": step_info["reward_components"],
+    }
+
+    nop_env = PyxisEnv(
+        samples=samples,
+        mode="inference",
+        max_steps=config.max_steps,
+        preview_size=config.preview_size,
+        reward_mode=config.reward_mode,
+        step_cost=config.step_cost,
+    )
+    nop_env.reset(page_index=0)
+    _, nop_reward, nop_terminated, nop_truncated, nop_info = nop_env.step(
+        RestorationAction.NOP
+    )
+    nop_result = {
+        "action": nop_info["action"],
+        "terminated": bool(nop_terminated),
+        "truncated": bool(nop_truncated),
+        "termination_reason": nop_info["termination_reason"],
+        "steps_used": nop_info["steps_used"],
+        "reward": float(nop_reward),
+    }
+    return {
+        "checkpoint_reloaded": True,
+        "policy": policy_result,
+        "nop_termination": nop_result,
+    }
+
+
+def _render_report_markdown(report: dict) -> str:
+    config = report["config"]
+    lines = [
+        "# Pyxis training report",
+        "",
+        f"> {report['disclaimer']}",
+        "",
+        "## Configuration",
+        "",
+        f"- reward_mode: `{config['reward_mode']}`",
+        f"- split: `{config['split']}`",
+        f"- seed: `{config['seed']}`",
+        f"- max_steps: `{config['max_steps']}`",
+        f"- step_cost: `{config['step_cost']}`",
+        f"- iterations: `{config['iterations']}`",
+        f"- manifest_checksum: `{report['manifest_checksum']}`",
+        "",
+        "## Training metrics",
+        "",
+        f"- iterations_completed: `{report['iterations_completed']}`",
+    ]
+    if report["metrics"]:
+        last = report["metrics"][-1]
+        lines.extend(
+            [
+                f"- last mean_reward: `{last['mean_reward']:.6f}`",
+                f"- last mean_quality_gain: `{last['mean_quality_gain']:.6f}`",
+                f"- last mean_step_cost: `{last['mean_step_cost']:.6f}`",
+                f"- last mean_steps: `{last['mean_steps']:.3f}`",
+                f"- last policy_loss: `{last['policy_loss']:.6f}`",
+                f"- last value_loss: `{last['value_loss']:.6f}`",
+                f"- last entropy: `{last['entropy']:.6f}`",
+            ]
+        )
+    inference = report["inference_check"]
+    lines.extend(
+        [
+            "",
+            "## Inference check",
+            "",
+            f"- checkpoint_reloaded: `{inference['checkpoint_reloaded']}`",
+            f"- policy termination_reason: `{inference['policy']['termination_reason']}`",
+            f"- policy actions: `{', '.join(inference['policy']['actions'])}`",
+            f"- nop termination_reason: `{inference['nop_termination']['termination_reason']}`",
+            f"- nop terminated: `{inference['nop_termination']['terminated']}`",
+            "",
+            "## Artifacts",
+            "",
+        ]
+    )
+    for name, path in report["artifacts"].items():
+        lines.append(f"- {name}: `{path}`")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_training(config: TrainConfig, *, resume_checkpoint=None) -> dict:
+    """Run (or resume) PPO training and write all artifacts to config.output."""
+    config.validate()
+    manifest_checksum = _sha256_file(config.manifest)
+    prepared_splits_path = Path(config.prepared) / "splits.json"
+    prepared_splits_checksum = (
+        _sha256_file(prepared_splits_path) if prepared_splits_path.is_file() else None
+    )
+
+    loaded = None
+    saved_meta: dict = {}
+    saved_iteration = 0
+    if resume_checkpoint is not None:
+        loaded = load_checkpoint(resume_checkpoint)
+        saved_meta = loaded.metadata
+        saved_config = TrainConfig.from_dict(saved_meta.get("config", {}))
+        for name in RESUME_COMPAT_FIELDS:
+            if getattr(config, name) != getattr(saved_config, name):
+                raise ValueError(
+                    f"resume config mismatch for {name!r}: checkpoint has "
+                    f"{getattr(saved_config, name)!r}, got {getattr(config, name)!r}"
+                )
+        if saved_meta.get("manifest_checksum") != manifest_checksum:
+            raise ValueError(
+                "resume manifest checksum differs from the checkpoint; "
+                "refusing to resume on different data"
+            )
+        saved_iteration = int(saved_meta.get("iteration", 0))
+        if int(config.iterations) < saved_iteration:
+            raise ValueError(
+                f"iterations ({config.iterations}) is less than the checkpoint "
+                f"iteration ({saved_iteration})"
+            )
+
+    ensure_output_outside_git(config.output)
+    output = Path(config.output)
+    output.mkdir(parents=True, exist_ok=True)
+
+    samples = load_prepared_samples(config.manifest, config.prepared, config.split)
+    if not samples:
+        raise DataError(f"no samples found in split {config.split!r}")
+    if config.reward_mode == "unpaired":
+        if any(hasattr(sample, "reference") for sample in samples):
+            raise DataError(
+                "unpaired reward mode requires unpaired samples without reference pages"
+            )
+    elif any(not hasattr(sample, "reference") for sample in samples):
+        raise DataError(
+            "paired reward mode requires paired samples with clean reference pages"
+        )
+
+    _seed_everything(config.seed)
+    rng = np.random.default_rng(config.seed)
+    if loaded is not None:
+        policy = loaded.policy
+        optimizer = torch.optim.Adam(
+            policy.parameters(), lr=config.learning_rate, eps=1e-5
+        )
+        if loaded.optimizer_state is not None:
+            optimizer.load_state_dict(loaded.optimizer_state)
+        rng_state = saved_meta.get("rng") or {}
+        if "numpy" in rng_state:
+            rng.bit_generator.state = rng_state["numpy"]
+        if "torch" in rng_state:
+            torch.set_rng_state(rng_state["torch"])
+        if "python" in rng_state:
+            random.setstate(rng_state["python"])
+        start_iteration = saved_iteration + 1
+        best_reward = saved_meta.get("best_reward")
+        global_step = int(saved_meta.get("global_step", 0))
+    else:
+        policy = VisualActorCritic(
+            preview_size=config.preview_size,
+            max_steps=config.max_steps,
+            hidden_dim=config.hidden_dim,
+        )
+        optimizer = torch.optim.Adam(
+            policy.parameters(), lr=config.learning_rate, eps=1e-5
+        )
+        start_iteration = 1
+        best_reward = None
+        global_step = 0
+
+    env = PyxisEnv(
+        samples=samples,
+        mode="train",
+        max_steps=config.max_steps,
+        preview_size=config.preview_size,
+        reward_mode=config.reward_mode,
+        step_cost=config.step_cost,
+    )
+
+    metrics_path = output / "metrics.jsonl"
+    trajectories_path = output / "trajectories.jsonl"
+    metrics_history: list[dict] = []
+    if loaded is not None and metrics_path.is_file():
+        metrics_history = [
+            json.loads(line)
+            for line in metrics_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    else:
+        metrics_path.write_text("", encoding="utf-8")
+        trajectories_path.write_text("", encoding="utf-8")
+
+    snapshot = {
+        "config": config.to_dict(),
+        "manifest_checksum": manifest_checksum,
+        "prepared_splits_checksum": prepared_splits_checksum,
+        "seed": config.seed,
+        "smoke_run": bool(config.smoke),
+        "resumed_from": str(resume_checkpoint) if resume_checkpoint else None,
+        "start_iteration": start_iteration,
+        "policy_config": policy.architecture(),
+    }
+    _write_json(output / "config.json", snapshot)
+
+    latest_path = output / "checkpoint_latest.pt"
+    best_path = output / "checkpoint_best.pt"
+    last_iteration = saved_iteration if loaded is not None else 0
+
+    for iteration in range(start_iteration, int(config.iterations) + 1):
+        page_indices = rng.integers(
+            0, len(samples), size=int(config.pages_per_iteration)
+        )
+        batch, trajectories = collect_rollout(
+            env, policy, page_indices, config, iteration
+        )
+        update_stats = ppo_update(policy, optimizer, batch, config, rng)
+        global_step += int(len(batch["actions"]))
+
+        terminal_rewards = [record["reward"] for record in trajectories]
+        quality_gains = [
+            float((record["reward_components"] or {}).get("quality_gain", 0.0))
+            for record in trajectories
+        ]
+        step_costs = [
+            float((record["reward_components"] or {}).get("step_cost", 0.0))
+            for record in trajectories
+        ]
+        action_counts = {label: 0 for label in ACTION_LABELS}
+        for record in trajectories:
+            for label in record["actions"]:
+                action_counts[label] += 1
+        mean_reward = (
+            float(np.mean(terminal_rewards)) if terminal_rewards else 0.0
+        )
+        metric = {
+            "iteration": int(iteration),
+            "global_step": int(global_step),
+            "pages": len(trajectories),
+            "mean_reward": mean_reward,
+            "mean_quality_gain": (
+                float(np.mean(quality_gains)) if quality_gains else 0.0
+            ),
+            "mean_step_cost": (
+                float(np.mean(step_costs)) if step_costs else 0.0
+            ),
+            "mean_steps": (
+                float(np.mean([record["steps_used"] for record in trajectories]))
+                if trajectories
+                else 0.0
+            ),
+            "action_counts": action_counts,
+            **update_stats,
+        }
+        metrics_history.append(metric)
+        with metrics_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(metric, sort_keys=True) + "\n")
+        with trajectories_path.open("a", encoding="utf-8") as handle:
+            for record in trajectories:
+                handle.write(json.dumps(record, sort_keys=True) + "\n")
+
+        improved = best_reward is None or mean_reward > float(best_reward)
+        if improved:
+            best_reward = mean_reward
+        metadata = _checkpoint_metadata(
+            iteration=iteration,
+            global_step=global_step,
+            best_reward=best_reward,
+            config=config,
+            manifest_checksum=manifest_checksum,
+            rng=rng,
+        )
+        save_checkpoint(
+            latest_path, policy=policy, optimizer=optimizer, metadata=metadata
+        )
+        if improved:
+            save_checkpoint(
+                best_path, policy=policy, optimizer=optimizer, metadata=metadata
+            )
+        last_iteration = iteration
+
+    if not latest_path.is_file():
+        metadata = _checkpoint_metadata(
+            iteration=last_iteration,
+            global_step=global_step,
+            best_reward=best_reward,
+            config=config,
+            manifest_checksum=manifest_checksum,
+            rng=rng,
+        )
+        save_checkpoint(
+            latest_path, policy=policy, optimizer=optimizer, metadata=metadata
+        )
+    if not best_path.is_file():
+        best_path.write_bytes(latest_path.read_bytes())
+
+    reloaded = load_checkpoint(latest_path)
+    inference_check = _run_inference_check(samples, reloaded.policy, config)
+
+    report = {
+        "smoke_run": bool(config.smoke),
+        "disclaimer": SMOKE_DISCLAIMER if config.smoke else TRAIN_DISCLAIMER,
+        "config": config.to_dict(),
+        "manifest_checksum": manifest_checksum,
+        "prepared_splits_checksum": prepared_splits_checksum,
+        "iterations_completed": int(last_iteration),
+        "metrics": metrics_history,
+        "checkpoint": {
+            "latest": str(latest_path),
+            "best": str(best_path),
+            "best_reward": best_reward,
+        },
+        "resume": {
+            "resumed_from": str(resume_checkpoint) if resume_checkpoint else None,
+            "start_iteration": int(start_iteration),
+        },
+        "inference_check": inference_check,
+        "artifacts": {
+            "config": str(output / "config.json"),
+            "metrics": str(metrics_path),
+            "trajectories": str(trajectories_path),
+            "checkpoint_latest": str(latest_path),
+            "checkpoint_best": str(best_path),
+            "report_json": str(output / "report.json"),
+            "report_md": str(output / "report.md"),
+        },
+    }
+    _write_json(output / "report.json", report)
+    (output / "report.md").write_text(
+        _render_report_markdown(report), encoding="utf-8"
+    )
+    return report
