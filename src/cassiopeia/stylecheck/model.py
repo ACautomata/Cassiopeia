@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -36,6 +37,7 @@ class Violation:
     line: int
     rule: Rule
     message: str
+    column: int = 0
 
     def render(self, base: Path) -> str:
         resolved = self.path.resolve()
@@ -44,6 +46,24 @@ class Violation:
         except ValueError:
             display = str(resolved)
         return f"{display}:{self.line}: {self.rule.value} {self.message}"
+
+
+class ViolationDeduplicator:
+    """Keep the first occurrence of each violation identified by a key."""
+
+    def __init__(self, key: Callable[[Violation], object]) -> None:
+        self._key = key
+
+    def deduplicate(self, violations: list[Violation]) -> list[Violation]:
+        seen: set[object] = set()
+        unique: list[Violation] = []
+        for violation in violations:
+            identity = self._key(violation)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            unique.append(violation)
+        return unique
 
 
 @dataclass(frozen=True)

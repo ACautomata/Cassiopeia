@@ -1,0 +1,24 @@
+"""Fixture: local module with bases used by R2 fixtures."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+
+
+class ConcreteBase:
+    """Concrete base that must not be inherited."""
+
+
+class LocalInterface(ABC):
+    """Interface implemented by concrete classes."""
+
+    @abstractmethod
+    def run(self) -> int: ...
+
+
+class LocalFailure(Exception):
+    """Domain exception."""
+
+
+class FakeError:
+    """Name ends with Error but is not an exception."""

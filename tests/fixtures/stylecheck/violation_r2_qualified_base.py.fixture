@@ -1,0 +1,14 @@
+"""Fixture: fully qualified local module bases violate R2."""
+
+from __future__ import annotations
+
+import cassiopeia.r2_local_models
+import cassiopeia.r2_local_models as g
+
+
+class QualifiedDerived(cassiopeia.r2_local_models.ConcreteBase):
+    pass
+
+
+class AliasDerived(g.ConcreteBase):
+    pass

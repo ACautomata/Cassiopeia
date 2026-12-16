@@ -163,3 +163,127 @@ def test_imported_interface_and_exception_bases_are_exempt(tmp_path):
     result = _run_stylecheck(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == ""
+
+
+def _install_local_models(tmp_path):
+    return _install_fixture(
+        tmp_path, "r2_local_models.py.fixture", "src/cassiopeia/r2_local_models.py"
+    )
+
+
+def test_r2_local_module_alias_base_is_reported(tmp_path):
+    _install_local_models(tmp_path)
+    path = _install_fixture(
+        tmp_path,
+        "violation_r2_local_module_alias.py.fixture",
+        "src/cassiopeia/violation_r2_local_module_alias.py",
+    )
+    result = _run_stylecheck(tmp_path)
+    _assert_violation(result, path, 8, "R2")
+
+
+def test_r2_qualified_local_base_is_reported(tmp_path):
+    _install_local_models(tmp_path)
+    path = _install_fixture(
+        tmp_path,
+        "violation_r2_qualified_base.py.fixture",
+        "src/cassiopeia/violation_r2_qualified_base.py",
+    )
+    result = _run_stylecheck(tmp_path)
+    _assert_violation(result, path, 9, "R2")
+    _assert_violation(result, path, 13, "R2")
+
+
+def test_r2_fake_error_base_is_reported(tmp_path):
+    _install_local_models(tmp_path)
+    path = _install_fixture(
+        tmp_path,
+        "violation_r2_fake_error_base.py.fixture",
+        "src/cassiopeia/violation_r2_fake_error_base.py",
+    )
+    result = _run_stylecheck(tmp_path)
+    _assert_violation(result, path, 12, "R2")
+    _assert_violation(result, path, 16, "R2")
+
+
+def test_r2_dataclass_inheritance_is_reported(tmp_path):
+    path = _install_fixture(
+        tmp_path,
+        "violation_r2_dataclass_inheritance.py.fixture",
+        "src/cassiopeia/violation_r2_dataclass_inheritance.py",
+    )
+    result = _run_stylecheck(tmp_path)
+    _assert_violation(result, path, 13, "R2")
+
+
+def test_r2_local_interface_exception_and_third_party_bases_are_exempt(tmp_path):
+    _install_local_models(tmp_path)
+    _install_fixture(
+        tmp_path,
+        "exempt_r2_local_bases.py.fixture",
+        "src/cassiopeia/exempt_r2_local_bases.py",
+    )
+    result = _run_stylecheck(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == ""
+
+
+def test_r4_utility_class_names_are_reported(tmp_path):
+    path = _install_fixture(
+        tmp_path,
+        "violation_r4_utility_class.py.fixture",
+        "src/cassiopeia/violation_r4_utility_class.py",
+    )
+    result = _run_stylecheck(tmp_path)
+    for line in (4, 8, 12, 16):
+        _assert_violation(result, path, line, "R4")
+
+
+def test_r4_nested_classes_are_reported(tmp_path):
+    path = _install_fixture(
+        tmp_path,
+        "violation_r4_nested_class.py.fixture",
+        "src/cassiopeia/violation_r4_nested_class.py",
+    )
+    result = _run_stylecheck(tmp_path)
+    _assert_violation(result, path, 5, "R4")
+    _assert_violation(result, path, 9, "R4")
+
+
+@pytest.mark.parametrize("env", [None, {"PATH": ""}])
+def test_same_line_imports_report_each_violation(tmp_path, env):
+    path = _install_fixture(
+        tmp_path,
+        "violation_r6_same_line_imports.py.fixture",
+        "src/cassiopeia/violation_r6_same_line_imports.py",
+    )
+    result = _run_stylecheck(tmp_path, env=env)
+    prefix = f"{_display(path, REPO_ROOT)}:4: R6"
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.count(prefix) == 2, result.stdout
+
+
+@pytest.mark.parametrize("env", [None, {"PATH": ""}])
+def test_import_after_code_reported_once(tmp_path, env):
+    path = _install_fixture(
+        tmp_path,
+        "violation_r6_import_after_code.py.fixture",
+        "src/cassiopeia/violation_r6_import_after_code.py",
+    )
+    result = _run_stylecheck(tmp_path, env=env)
+    prefix = f"{_display(path, REPO_ROOT)}:4: R6"
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.count(prefix) == 1, result.stdout
+
+
+@pytest.mark.parametrize("env", [None, {"PATH": ""}])
+def test_relative_import_reported_once(tmp_path, env):
+    path = _install_fixture(
+        tmp_path,
+        "violation_r6_relative_import.py.fixture",
+        "src/cassiopeia/violation_r6_relative_import.py",
+    )
+    result = _run_stylecheck(tmp_path, env=env)
+    prefix = f"{_display(path, REPO_ROOT)}:3: R6"
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.count(prefix) == 1, result.stdout

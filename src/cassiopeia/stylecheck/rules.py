@@ -9,7 +9,14 @@ import subprocess
 from pathlib import Path
 from typing import Protocol
 
-from cassiopeia.stylecheck.model import CheckerError, Rule, Scope, SourceFile, Violation
+from cassiopeia.stylecheck.model import (
+    CheckerError,
+    Rule,
+    Scope,
+    SourceFile,
+    Violation,
+    ViolationDeduplicator,
+)
 
 EXEMPT_BASE_NAMES = frozenset(
     {
@@ -53,12 +60,35 @@ EXCEPTION_BASE_NAMES = frozenset(
     for name in EXEMPT_BASE_NAMES
     if name.endswith("Error") or name.endswith("Exception")
 )
+UTILITY_CLASS_SUFFIXES = (
+    "Helper",
+    "Helpers",
+    "Util",
+    "Utils",
+    "Utility",
+    "Utilities",
+    "Common",
+    "Commons",
+    "Misc",
+    "Miscellaneous",
+    "Tool",
+    "Tools",
+)
 
 
 class StyleRule(Protocol):
     """A rule that inspects one parsed source file."""
 
     def check(self, source: SourceFile) -> list[Violation]: ...
+
+
+class BaseExpression:
+    """Normalize a class base expression by peeling generic subscripts."""
+
+    def unwrap(self, base: ast.AST) -> ast.AST:
+        while isinstance(base, ast.Subscript):
+            base = base.value
+        return base
 
 
 class FreeFunctionRule:
@@ -93,6 +123,7 @@ class FreeFunctionRule:
                     line=node.lineno,
                     rule=Rule.R1,
                     message=f"module-level function '{node.name}' (only main is allowed)",
+                    column=node.col_offset + 1,
                 )
             )
         return violations
@@ -122,27 +153,37 @@ class ImportedBaseResolver:
         self._trees: dict[Path, ast.Module | None] = {}
         self._kinds: dict[tuple[Path, str], str | None] = {}
         self._visiting: set[tuple[Path, str]] = set()
+        self._expressions = BaseExpression()
 
-    def kind_of(self, source: SourceFile, base: ast.AST) -> str | None:
-        return self._kind_in(source.path, source.tree, base)
-
-    def _kind_in(self, path: Path, tree: ast.Module, base: ast.AST) -> str | None:
-        unwrapped = self._unwrap(base)
+    def base_status(self, source: SourceFile, base: ast.AST) -> str | None:
+        """Return 'interface', 'exception', 'local', or None when unresolved."""
+        unwrapped = self._expressions.unwrap(base)
         if isinstance(unwrapped, ast.Name):
-            target = self._imported_symbols(path, tree).get(unwrapped.id)
-            if target is None:
-                return None
-            return self._class_kind(target[0], target[1])
+            return self._name_status(source.path, source.tree, unwrapped.id)
         if isinstance(unwrapped, ast.Attribute):
-            dotted = self._dotted_name(unwrapped)
-            if dotted is None:
-                return None
-            module_name, _, class_name = dotted.rpartition(".")
-            module_path = self._module_aliases(path, tree).get(module_name)
-            if module_path is None:
-                return None
-            return self._class_kind(module_path, class_name)
+            return self._attribute_status(source.path, source.tree, unwrapped)
         return None
+
+    def _name_status(self, path: Path, tree: ast.Module, name: str) -> str | None:
+        target = self._imported_symbols(path, tree).get(name)
+        if target is not None:
+            kind = self._class_kind(target[0], target[1])
+            return kind if kind is not None else "local"
+        if self._find_class(tree, name) is not None:
+            kind = self._class_kind(path, name)
+            return kind if kind is not None else "local"
+        return None
+
+    def _attribute_status(self, path: Path, tree: ast.Module, node: ast.AST) -> str | None:
+        parts = self._split_attribute(node)
+        if parts is None:
+            return None
+        module_name, class_name = parts
+        module_path = self._resolve_module(path, tree, module_name)
+        if module_path is None:
+            return None
+        kind = self._class_kind(module_path, class_name)
+        return kind if kind is not None else "local"
 
     def _class_kind(self, module_path: Path, class_name: str) -> str | None:
         key = (module_path, class_name)
@@ -180,23 +221,50 @@ class ImportedBaseResolver:
         return kind
 
     def _base_kind(self, path: Path, tree: ast.Module, base: ast.AST) -> str | None:
-        unwrapped = self._unwrap(base)
+        unwrapped = self._expressions.unwrap(base)
         if isinstance(unwrapped, ast.Name):
             name = unwrapped.id
             if name in INTERFACE_BASE_NAMES:
                 return "interface"
-            if name in EXCEPTION_BASE_NAMES or name.endswith(
-                ("Error", "Exception")
-            ):
+            if name in EXCEPTION_BASE_NAMES:
                 return "exception"
             target = self._imported_symbols(path, tree).get(name)
             if target is not None:
                 return self._class_kind(target[0], target[1])
             if self._find_class(tree, name) is not None:
                 return self._class_kind(path, name)
+            if name.endswith(("Error", "Exception")):
+                return "exception"
             return None
         if isinstance(unwrapped, ast.Attribute):
-            return self._kind_in(path, tree, unwrapped)
+            return self._attribute_kind(path, tree, unwrapped)
+        return None
+
+    def _attribute_kind(self, path: Path, tree: ast.Module, node: ast.AST) -> str | None:
+        parts = self._split_attribute(node)
+        if parts is None:
+            return None
+        module_name, class_name = parts
+        module_path = self._resolve_module(path, tree, module_name)
+        if module_path is None:
+            return None
+        return self._class_kind(module_path, class_name)
+
+    def _split_attribute(self, node: ast.AST) -> tuple[str, str] | None:
+        dotted = self._dotted_name(node)
+        if dotted is None:
+            return None
+        module_name, _, class_name = dotted.rpartition(".")
+        if not module_name:
+            return None
+        return module_name, class_name
+
+    def _resolve_module(self, path: Path, tree: ast.Module, module_name: str) -> Path | None:
+        module_path = self._module_aliases(path, tree).get(module_name)
+        if module_path is not None:
+            return module_path
+        if module_name.split(".")[0] == "cassiopeia":
+            return self._module_path(path, module_name, 0)
         return None
 
     def _imported_symbols(
@@ -251,7 +319,14 @@ class ImportedBaseResolver:
             parts = package_parts[:keep] + module_name.split(".")
         else:
             parts = module_name.split(".")
-        candidate = src_dir.joinpath(*parts)
+        resolved = self._module_file(src_dir.joinpath(*parts))
+        if resolved is not None:
+            return resolved
+        if level == 0:
+            return self._module_file(src_dir / "cassiopeia" / Path(*parts))
+        return None
+
+    def _module_file(self, candidate: Path) -> Path | None:
         if candidate.with_suffix(".py").is_file():
             return candidate.with_suffix(".py")
         if (candidate / "__init__.py").is_file():
@@ -282,11 +357,6 @@ class ImportedBaseResolver:
                 return node
         return None
 
-    def _unwrap(self, base: ast.AST) -> ast.AST:
-        while isinstance(base, ast.Subscript):
-            base = base.value
-        return base
-
     def _dotted_name(self, node: ast.AST) -> str | None:
         parts: list[str] = []
         current = node
@@ -304,21 +374,25 @@ class InheritanceRule:
 
     def __init__(self, resolver: ImportedBaseResolver | None = None) -> None:
         self.resolver = resolver if resolver is not None else ImportedBaseResolver()
+        self._expressions = BaseExpression()
 
     def check(self, source: SourceFile) -> list[Violation]:
         classes = [
             node for node in ast.walk(source.tree) if isinstance(node, ast.ClassDef)
         ]
         interface_names = self._collect_interface_names(classes)
-        exception_names = self._collect_exception_names(classes)
+        exception_names = self._collect_exception_names(source, classes)
         violations: list[Violation] = []
         for node in classes:
-            if self._is_dataclass(node):
-                continue
             for base in node.bases:
-                if self._is_exempt_base(base, interface_names, exception_names):
+                if self._is_exempt_base(
+                    source, base, interface_names, exception_names
+                ):
                     continue
-                if self.resolver.kind_of(source, base) in {"interface", "exception"}:
+                if self.resolver.base_status(source, base) in {
+                    "interface",
+                    "exception",
+                }:
                     continue
                 violations.append(
                     Violation(
@@ -329,6 +403,7 @@ class InheritanceRule:
                             f"class '{node.name}' inherits from '{ast.unparse(base)}' "
                             "(use composition or an interface)"
                         ),
+                        column=node.col_offset + 1,
                     )
                 )
         return violations
@@ -347,14 +422,16 @@ class InheritanceRule:
         return names
 
     def _is_interface_base(self, base: ast.AST, names: set[str]) -> bool:
-        unwrapped = self._unwrap(base)
+        unwrapped = self._expressions.unwrap(base)
         if isinstance(unwrapped, ast.Name):
             return unwrapped.id in INTERFACE_BASE_NAMES or unwrapped.id in names
         if isinstance(unwrapped, ast.Attribute):
             return unwrapped.attr in INTERFACE_BASE_NAMES
         return False
 
-    def _collect_exception_names(self, classes: list[ast.ClassDef]) -> set[str]:
+    def _collect_exception_names(
+        self, source: SourceFile, classes: list[ast.ClassDef]
+    ) -> set[str]:
         names: set[str] = set()
         changed = True
         while changed:
@@ -362,87 +439,90 @@ class InheritanceRule:
             for node in classes:
                 if node.name in names:
                     continue
-                if any(self._is_exception_base(base, names) for base in node.bases):
+                if any(
+                    self._is_exception_base(source, base, names)
+                    for base in node.bases
+                ):
                     names.add(node.name)
                     changed = True
         return names
 
-    def _is_exception_base(self, base: ast.AST, names: set[str]) -> bool:
-        unwrapped = self._unwrap(base)
+    def _is_exception_base(
+        self, source: SourceFile, base: ast.AST, names: set[str]
+    ) -> bool:
+        unwrapped = self._expressions.unwrap(base)
         if isinstance(unwrapped, ast.Name):
             name = unwrapped.id
-            return (
-                name in EXCEPTION_BASE_NAMES
-                or name in names
-                or name.endswith("Error")
-                or name.endswith("Exception")
-            )
+            if name in EXCEPTION_BASE_NAMES or name in names:
+                return True
+            status = self.resolver.base_status(source, base)
+            if status == "exception":
+                return True
+            if status in {"interface", "local"}:
+                return False
+            return name.endswith(("Error", "Exception"))
         if isinstance(unwrapped, ast.Attribute):
-            return unwrapped.attr.endswith("Error") or unwrapped.attr.endswith(
-                "Exception"
-            )
+            status = self.resolver.base_status(source, base)
+            if status is not None:
+                return status == "exception"
+            return unwrapped.attr.endswith(("Error", "Exception"))
         return False
 
     def _is_exempt_base(
         self,
+        source: SourceFile,
         base: ast.AST,
         interface_names: set[str],
         exception_names: set[str],
     ) -> bool:
-        unwrapped = self._unwrap(base)
+        unwrapped = self._expressions.unwrap(base)
         if isinstance(unwrapped, ast.Name):
             name = unwrapped.id
             if name in EXEMPT_BASE_NAMES:
                 return True
             if name in interface_names or name in exception_names:
                 return True
-            return name.endswith("Error") or name.endswith("Exception")
+            if name.endswith(("Error", "Exception")):
+                return self.resolver.base_status(source, base) != "local"
+            return False
         if isinstance(unwrapped, ast.Attribute):
-            root = self._root_name(unwrapped)
-            if root == "cassiopeia":
-                return False
-            return True
-        return False
-
-    def _unwrap(self, base: ast.AST) -> ast.AST:
-        while isinstance(base, ast.Subscript):
-            base = base.value
-        return base
-
-    def _root_name(self, node: ast.AST) -> str | None:
-        current = node
-        while isinstance(current, ast.Attribute):
-            current = current.value
-        if isinstance(current, ast.Name):
-            return current.id
-        return None
-
-    def _is_dataclass(self, node: ast.ClassDef) -> bool:
-        for decorator in node.decorator_list:
-            target = decorator.func if isinstance(decorator, ast.Call) else decorator
-            if isinstance(target, ast.Name) and target.id == "dataclass":
-                return True
-            if isinstance(target, ast.Attribute) and target.attr == "dataclass":
-                return True
+            return self.resolver.base_status(source, base) is None
         return False
 
 
-class PrivateClassRule:
-    """R4: no classes whose names start with an underscore."""
+class ClassRoleRule:
+    """R4: no private, generic utility, or nested classes."""
 
     def check(self, source: SourceFile) -> list[Violation]:
         violations: list[Violation] = []
         for node in ast.walk(source.tree):
-            if isinstance(node, ast.ClassDef) and node.name.startswith("_"):
-                violations.append(
-                    Violation(
-                        path=source.path,
-                        line=node.lineno,
-                        rule=Rule.R4,
-                        message=f"private class '{node.name}'",
-                    )
+            if not isinstance(node, ast.ClassDef):
+                continue
+            message = self._violation_message(source, node)
+            if message is None:
+                continue
+            violations.append(
+                Violation(
+                    path=source.path,
+                    line=node.lineno,
+                    rule=Rule.R4,
+                    message=message,
+                    column=node.col_offset + 1,
                 )
+            )
         return violations
+
+    def _violation_message(self, source: SourceFile, node: ast.ClassDef) -> str | None:
+        if node.name.startswith("_"):
+            return f"private class '{node.name}'"
+        if node.name.endswith(UTILITY_CLASS_SUFFIXES):
+            return f"generic utility class '{node.name}'"
+        if any(
+            isinstance(parent, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            for parent in source.ancestors(node)
+        ):
+            return f"nested class '{node.name}'"
+        return None
 
 
 class ImportRule:
@@ -451,6 +531,9 @@ class ImportRule:
     def __init__(self, ruff_executable: str | None = None) -> None:
         self.ruff_executable = (
             ruff_executable if ruff_executable is not None else shutil.which("ruff")
+        )
+        self._deduplicator = ViolationDeduplicator(
+            lambda violation: (violation.line, violation.column, violation.message)
         )
 
     def check(self, source: SourceFile) -> list[Violation]:
@@ -463,13 +546,17 @@ class ImportRule:
         seen_code = False
         for index, stmt in enumerate(source.tree.body):
             if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                if isinstance(stmt, ast.ImportFrom) and stmt.level > 0:
+                if (
+                    isinstance(stmt, ast.ImportFrom)
+                    and stmt.level > 0
+                    and not self.ruff_executable
+                ):
                     violations.append(
                         self._violation(
                             source, stmt, "relative import; use absolute imports"
                         )
                     )
-                if seen_code:
+                if seen_code and not self.ruff_executable:
                     violations.append(
                         self._violation(
                             source, stmt, "module-level import not at top of file"
@@ -493,7 +580,7 @@ class ImportRule:
                 violations.append(
                     self._violation(source, node, "import not at top of file")
                 )
-        return self._deduplicate(violations)
+        return self._deduplicator.deduplicate(violations)
 
     def check_with_ruff(self, sources: list[SourceFile]) -> list[Violation]:
         if not self.ruff_executable or not sources:
@@ -534,7 +621,9 @@ class ImportRule:
             source = by_path.get(path)
             if source is None:
                 continue
-            line = diagnostic.get("location", {}).get("row", 1)
+            location = diagnostic.get("location", {})
+            line = location.get("row", 1)
+            column = location.get("column", 0)
             message = diagnostic.get("message", code)
             violations.append(
                 Violation(
@@ -542,6 +631,7 @@ class ImportRule:
                     line=line,
                     rule=Rule.R6,
                     message=f"ruff {code}: {message}",
+                    column=column,
                 )
             )
         return violations
@@ -559,15 +649,5 @@ class ImportRule:
             line=getattr(node, "lineno", 1),
             rule=Rule.R6,
             message=message,
+            column=getattr(node, "col_offset", 0) + 1,
         )
-
-    def _deduplicate(self, violations: list[Violation]) -> list[Violation]:
-        seen: set[tuple[int, str]] = set()
-        unique: list[Violation] = []
-        for violation in violations:
-            key = (violation.line, violation.message)
-            if key in seen:
-                continue
-            seen.add(key)
-            unique.append(violation)
-        return unique
