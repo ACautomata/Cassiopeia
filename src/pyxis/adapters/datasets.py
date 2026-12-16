@@ -93,6 +93,15 @@ def _parse_entry(raw: dict, index: int) -> DataEntry:
         split=split,
         confirmed=bool(raw.get("confirmed", False)),
         page_range=page_range,
+        synthetic=bool(raw.get("synthetic", False)),
+        truth_path=(
+            None if raw.get("truth_path") is None else str(raw.get("truth_path"))
+        ),
+        truth_checksum=(
+            None
+            if raw.get("truth_checksum") is None
+            else str(raw.get("truth_checksum"))
+        ),
     )
     entry.validate()
     return entry
@@ -138,6 +147,16 @@ def verify_entry_files(entry: DataEntry, base_dir: Path) -> None:
             raise DataError(
                 f"entry {entry.id!r}: reference checksum mismatch for {entry.reference_path} "
                 f"(expected {entry.reference_checksum}, got {actual_ref})"
+            )
+    if entry.synthetic:
+        truth = base_dir / entry.truth_path
+        if not truth.is_file():
+            raise DataError(f"entry {entry.id!r}: truth file not found: {truth}")
+        actual_truth = _sha256_file(truth)
+        if actual_truth != entry.truth_checksum:
+            raise DataError(
+                f"entry {entry.id!r}: truth checksum mismatch for {entry.truth_path} "
+                f"(expected {entry.truth_checksum}, got {actual_truth})"
             )
 
 
@@ -191,6 +210,9 @@ def _entry_summary(entry: DataEntry, split: Split) -> dict:
         "terms": entry.terms,
         "license_status": entry.license_status.value,
         "usage": entry.usage.value,
+        "synthetic": entry.synthetic,
+        "truth_path": entry.truth_path,
+        "truth_checksum": entry.truth_checksum,
     }
 
 
@@ -250,6 +272,27 @@ def prepare_dataset(manifest_path, output_dir) -> dict:
         else set()
     )
     group_splits = assign_group_splits(entries, frozen_groups)
+    group_synthetic: dict[str, set[bool]] = {}
+    for entry in entries:
+        if entry.usage is Usage.TRAIN and not entry.is_pending_confirmation:
+            group_synthetic.setdefault(entry.group, set()).add(entry.synthetic)
+    for group, flags in group_synthetic.items():
+        if len(flags) > 1:
+            raise DataError(
+                f"group {group!r} mixes synthetic and real entries; "
+                "synthetic data must stay in its own groups"
+            )
+    for entry in entries:
+        if (
+            entry.synthetic
+            and entry.usage is Usage.TRAIN
+            and not entry.is_pending_confirmation
+            and group_splits[entry.group] is Split.TEST
+        ):
+            raise DataError(
+                f"entry {entry.id!r}: synthetic entries cannot enter the test split; "
+                "use train or val (synthetic data is not a real test result)"
+            )
     splits: dict[str, list[dict]] = {split.value: [] for split in Split}
     research_eval: list[dict] = []
     pending: list[dict] = []
@@ -269,7 +312,11 @@ def prepare_dataset(manifest_path, output_dir) -> dict:
             continue
         split = group_splits[entry.group]
         splits[split.value].append(_entry_summary(entry, split))
-        if split is Split.TEST and entry.kind is EntryKind.PAIRED:
+        if (
+            split is Split.TEST
+            and entry.kind is EntryKind.PAIRED
+            and not entry.synthetic
+        ):
             paired_test_entries.append(entry)
 
     frozen_payload = _frozen_payload(paired_test_entries)
@@ -353,6 +400,7 @@ def _samples_for_entry(entry: DataEntry, base_dir: Path, split: Split):
                 license=entry.license,
                 checksum=entry.checksum,
                 reference_checksum=entry.reference_checksum,
+                synthetic=entry.synthetic,
             )
         ]
     if entry.kind is EntryKind.UNPAIRED:
@@ -381,6 +429,7 @@ def _samples_for_entry(entry: DataEntry, base_dir: Path, split: Split):
             source=entry.source,
             license=entry.license,
             checksum=entry.checksum,
+            synthetic=entry.synthetic,
         )
         for index, page in enumerate(pages)
     ]
@@ -408,6 +457,7 @@ def load_prepared_samples(manifest_path, output_dir, split) -> list:
         and not entry.is_pending_confirmation
         and group_splits[entry.group] is Split.TEST
         and entry.kind is EntryKind.PAIRED
+        and not entry.synthetic
     ]
     if existing_frozen != _frozen_payload(paired_test_entries):
         raise DataError(

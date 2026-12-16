@@ -12,7 +12,7 @@ from pyxis.core.degradation import RemainingDegradation
 from pyxis.core.page import PageState
 from pyxis.core.plan import RestorationPlan
 from pyxis.core.render import PageRenderer
-from pyxis.core.reward import TerminalReward, ZeroTerminalReward
+from pyxis.core.reward import RewardBreakdown, TerminalReward, ZeroTerminalReward
 from pyxis.core.tools import RestorationTool, ToolReport, UnavailableTool
 
 MODES = ("train", "inference")
@@ -27,6 +27,7 @@ class StepOutcome:
     report: ToolReport
     final_page: np.ndarray
     termination_reason: str | None
+    reward_breakdown: RewardBreakdown | None = None
 
 
 class RestorationSession:
@@ -50,8 +51,24 @@ class RestorationSession:
         self.max_steps = int(max_steps)
         self.mode = mode
         self.reward = reward if reward is not None else ZeroTerminalReward()
+        self._reference: np.ndarray | None = None
 
-    def reset(self, original: np.ndarray) -> PageState:
+    def reset(
+        self,
+        original: np.ndarray,
+        *,
+        reference: np.ndarray | None = None,
+    ) -> PageState:
+        if self.reward.requires_reference:
+            if reference is None:
+                raise ValueError("paired terminal reward requires a clean reference page")
+            self._reference = np.array(reference, dtype=np.uint8, copy=True)
+        else:
+            if reference is not None:
+                raise ValueError(
+                    "unpaired terminal reward does not accept a reference page"
+                )
+            self._reference = None
         plan = RestorationPlan()
         final_page = self.renderer.render(original, plan)
         preview = self.renderer.preview(final_page)
@@ -95,16 +112,17 @@ class RestorationSession:
             termination_reason = "max_steps"
         final_page = self.renderer.render(new_state.original, new_state.plan)
         if terminated or truncated:
-            reward = float(
-                self.reward.terminal_reward(
-                    original=new_state.original,
-                    final_page=final_page,
-                    plan=new_state.plan,
-                    action_history=new_state.action_history,
-                    steps_used=new_state.steps_used,
-                )
+            breakdown = self.reward.evaluate(
+                original=new_state.original,
+                final_page=final_page,
+                plan=new_state.plan,
+                action_history=new_state.action_history,
+                steps_used=new_state.steps_used,
+                reference=self._reference,
             )
+            reward = float(breakdown.total)
         else:
+            breakdown = None
             reward = 0.0
         return StepOutcome(
             state=new_state,
@@ -114,4 +132,5 @@ class RestorationSession:
             report=report,
             final_page=final_page,
             termination_reason=termination_reason,
+            reward_breakdown=breakdown,
         )
