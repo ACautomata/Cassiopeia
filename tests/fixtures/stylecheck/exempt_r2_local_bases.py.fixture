@@ -1,0 +1,29 @@
+"""Fixture: local interface/exception bases and third-party bases are exempt."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import r2_local_models as m
+import thirdparty.framework as framework
+
+
+class InterfaceImpl(m.LocalInterface):
+    def run(self) -> int:
+        return 1
+
+
+class FailureImpl(m.LocalFailure):
+    pass
+
+
+class FrameworkModel(framework.Module):
+    pass
+
+
+@dataclass
+class InterfaceSpec(m.LocalInterface):
+    width: int
+
+    def run(self) -> int:
+        return self.width

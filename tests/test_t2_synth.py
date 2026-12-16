@@ -14,7 +14,7 @@ import pymupdf
 import pytest
 from PIL import Image
 
-from cassiopeia.synth import FAMILIES, generate_pages, generate_synth
+from cassiopeia.synth import FAMILIES, SynthGenerator, SynthPageGenerator
 
 W, H = 480, 640
 DPI = 300.0
@@ -294,7 +294,7 @@ def test_custom_width_height_sets_truth_dims_and_mediabox(tmp_path, run_cli):
 def test_pdf_embeds_exact_canvas_image(tmp_path):
     out_pdf = tmp_path / "s.pdf"
     truth_path = tmp_path / "t.json"
-    specs = generate_synth(
+    specs = SynthGenerator().generate(
         "crease",
         pages=1,
         seed=4,
@@ -356,7 +356,7 @@ def test_invalid_family_or_content_is_rejected(tmp_path, run_cli):
 @pytest.mark.parametrize("family", FAMILIES)
 def test_rendered_pages_fit_canvas_with_reasonable_coverage(family):
     for seed in range(6):
-        specs = generate_pages(
+        specs = SynthPageGenerator().generate(
             family=family, pages=1, seed=seed, width=W, height=H, content="text"
         )
         img = specs[0].image_rgb
@@ -391,7 +391,7 @@ def test_flat_families_are_quadrilaterals_and_curved_are_not():
     """Flat families keep the page boundary straight; curved ones bend it."""
 
     def boundary_sag(family, seed):
-        spec = generate_pages(
+        spec = SynthPageGenerator().generate(
             family=family, pages=1, seed=seed, width=W, height=H, content="blank"
         )[0]
         img = spec.image_rgb.astype(float).mean(axis=2)

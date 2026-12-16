@@ -1,0 +1,17 @@
+"""Fixture: a non-exception class named *Error is not exempt from R2."""
+
+from __future__ import annotations
+
+from r2_local_models import FakeError
+
+
+class LocalFakeError:
+    pass
+
+
+class DerivedFromLocal(LocalFakeError):
+    pass
+
+
+class DerivedFromImported(FakeError):
+    pass

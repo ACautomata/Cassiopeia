@@ -1,0 +1,9 @@
+"""Fixture: inheriting a concrete class through a local module alias violates R2."""
+
+from __future__ import annotations
+
+import r2_local_models as m
+
+
+class Derived(m.ConcreteBase):
+    pass

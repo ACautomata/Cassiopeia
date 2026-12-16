@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "ruff", "pre-commit"]
 
 [project.scripts]
 cassiopeia = "cassiopeia.cli:main"

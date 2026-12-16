@@ -176,19 +176,23 @@ DEFAULT_CONFIG = {
 }
 
 
-def _deep_merge(base, override):
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(base.get(key), dict):
-            _deep_merge(base[key], value)
-        else:
-            base[key] = value
+class ConfigLoader:
+    """Loads the built-in defaults merged with an optional TOML config file."""
 
+    @classmethod
+    def load(cls, path=None):
+        """Return the built-in defaults merged with the TOML file at `path`, if any."""
+        config = copy.deepcopy(DEFAULT_CONFIG)
+        if path is not None:
+            with Path(path).open("rb") as fh:
+                user_config = tomllib.load(fh)
+            cls._merge(config, user_config)
+        return config
 
-def load_config(path=None):
-    """Return the built-in defaults merged with the TOML file at `path`, if any."""
-    config = copy.deepcopy(DEFAULT_CONFIG)
-    if path is not None:
-        with Path(path).open("rb") as fh:
-            user_config = tomllib.load(fh)
-        _deep_merge(config, user_config)
-    return config
+    @staticmethod
+    def _merge(base, override):
+        for key, value in override.items():
+            if isinstance(value, dict) and isinstance(base.get(key), dict):
+                ConfigLoader._merge(base[key], value)
+            else:
+                base[key] = value

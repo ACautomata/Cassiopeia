@@ -1,0 +1,5 @@
+"""Fixture: a module-level free function violates R1."""
+
+
+def compute_total(values):
+    return sum(values)

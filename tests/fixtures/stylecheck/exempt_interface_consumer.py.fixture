@@ -1,0 +1,14 @@
+"""Fixture: implementing an imported ABC interface and exception is exempt."""
+
+from __future__ import annotations
+
+from cassiopeia.exempt_interface_module import BackendFailure, PageBackend
+
+
+class ClassicalBackend(PageBackend):
+    def extract(self) -> int:
+        return 1
+
+
+class SpecificBackendFailure(BackendFailure):
+    """Inheriting an imported domain exception is exempt."""

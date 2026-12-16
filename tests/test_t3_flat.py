@@ -15,8 +15,8 @@ import pymupdf
 import pytest
 from PIL import Image
 
-from cassiopeia.synth import Deformation, generate_pages
-from cassiopeia.synth.page import render_flat_page
+from cassiopeia.config import DEFAULT_CONFIG
+from cassiopeia.synth import Deformation, FlatPageRenderer, SynthPageGenerator
 from pdf_helpers import (
     add_raster_page,
     assert_rect_approx,
@@ -404,9 +404,9 @@ def test_rectification_resamples_exactly_once(tmp_path, run_cli):
 def test_pages_without_page_boundary_pass_through_with_flag(tmp_path, run_cli):
     white = np.full((H, W, 3), 250, dtype=np.uint8)
     mid_gray = np.full((H, W, 3), 128, dtype=np.uint8)
-    edge_to_edge_text = render_flat_page("text", W, H, seed=5)
-    edge_to_edge_photo = render_flat_page("photo", W, H, seed=6)
-    edge_to_edge_color = render_flat_page("color", W, H, seed=7)
+    edge_to_edge_text = FlatPageRenderer().render("text", W, H, seed=5)
+    edge_to_edge_photo = FlatPageRenderer().render("photo", W, H, seed=6)
+    edge_to_edge_color = FlatPageRenderer().render("color", W, H, seed=7)
     images = [
         white,
         mid_gray,
@@ -463,7 +463,7 @@ def test_pages_without_page_boundary_pass_through_with_flag(tmp_path, run_cli):
 
 
 def test_borderless_flat_page_skips_photometry_under_default_config(tmp_path, run_cli):
-    edge_to_edge_text = render_flat_page("text", W, H, seed=5)
+    edge_to_edge_text = FlatPageRenderer().render("text", W, H, seed=5)
     in_pdf = tmp_path / "borderless_text.pdf"
     save_pdf(in_pdf, lambda doc: add_raster_page(doc, edge_to_edge_text))
     out_pdf = tmp_path / "out.pdf"
@@ -483,9 +483,9 @@ def test_borderless_flat_page_skips_photometry_under_default_config(tmp_path, ru
 
 
 def test_mixed_flat_and_borderless_pages_log_independently(tmp_path, run_cli):
-    pages = generate_pages("similarity", 2, seed=21, content="text")
+    pages = SynthPageGenerator().generate("similarity", 2, seed=21, content="text")
     flat_image = pages[0].image_rgb
-    borderless = render_flat_page("text", W, H, seed=9)
+    borderless = FlatPageRenderer().render("text", W, H, seed=9)
 
     def build(doc):
         add_raster_page(doc, flat_image)
@@ -523,7 +523,7 @@ def test_mixed_flat_and_borderless_pages_log_independently(tmp_path, run_cli):
 
 
 def test_geometry_thresholds_are_configurable(tmp_path, run_cli):
-    syn = generate_pages("similarity", 1, seed=4, content="text")[0]
+    syn = SynthPageGenerator().generate("similarity", 1, seed=4, content="text")[0]
     in_pdf = tmp_path / "in.pdf"
     save_pdf(in_pdf, lambda doc: add_raster_page(doc, syn.image_rgb))
     out_pdf = tmp_path / "out.pdf"
@@ -550,8 +550,6 @@ def test_geometry_thresholds_are_configurable(tmp_path, run_cli):
 
 
 def test_repo_default_toml_contains_geometry_and_boundary_defaults():
-    from cassiopeia.config import DEFAULT_CONFIG
-
     cfg = _default_config()
     assert cfg["boundary"] == DEFAULT_CONFIG["boundary"]
     assert cfg["geometry"] == DEFAULT_CONFIG["geometry"]

@@ -1,0 +1,15 @@
+"""Fixture: tests scope still enforces R2, R4 and R6."""
+
+from . import helper
+
+
+class Base:
+    pass
+
+
+class Derived(Base):
+    pass
+
+
+class _Private:
+    pass

@@ -1,0 +1,4 @@
+"""Fixture: two imports on one line after code are two R6 violations."""
+
+VALUE = 1
+import json; import os

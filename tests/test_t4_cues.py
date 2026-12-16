@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from cassiopeia.cli import main as cli_main
+from cassiopeia.config import DEFAULT_CONFIG, ConfigLoader
+from cassiopeia.cues import ClassicalBackend, CueBackend, CueBackendRegistry
+from cassiopeia.synth import FlatPageRenderer, SynthGenerator, SynthPageGenerator
 from pdf_helpers import read_log
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +49,24 @@ FEATURE_KEYS = (
     "vertical_stroke_straightness",
     "cue_sufficiency",
 )
+
+
+SPY_CALLS: list[int] = []
+
+
+class SpyBackend(CueBackend):
+    """Cue backend delegating to the classical backend and recording calls."""
+
+    name = "spy"
+
+    def __init__(self):
+        self._classical = ClassicalBackend()
+
+    def extract(self, image_bgr, cfg=None):
+        SPY_CALLS.append(1)
+        result = self._classical.extract(image_bgr, cfg)
+        result.backend = self.name
+        return result
 
 
 def _synth(run_cli, tmp_path, family, pages=5, seed=3, content="text", name="synth"):
@@ -189,18 +214,15 @@ def test_default_backend_imports_no_deep_learning_modules():
     script = f"""
 import json, sys
 import numpy as np
-from cassiopeia.config import load_config
-from cassiopeia.cues import get_backend
-from cassiopeia.synth import generate_pages
-spec = generate_pages("similarity", 1, seed=1)[0]
-backend = get_backend("classical", load_config())
-res = backend.extract(np.ascontiguousarray(spec.image_rgb[:, :, ::-1]), load_config())
+from cassiopeia.config import ConfigLoader
+from cassiopeia.cues import CueBackendRegistry
+from cassiopeia.synth import SynthPageGenerator
+spec = SynthPageGenerator().generate("similarity", 1, seed=1)[0]
+backend = CueBackendRegistry.get("classical", ConfigLoader.load())
+res = backend.extract(np.ascontiguousarray(spec.image_rgb[:, :, ::-1]), ConfigLoader.load())
 loaded = sorted(m for m in sys.modules if m.split('.')[0] in {forbidden!r})
 print(json.dumps({{"forbidden": loaded, "lines": res.text_line_count}}))
 """
-    import os
-    import subprocess
-
     env = os.environ.copy()
     env["PYTHONPATH"] = str(SRC_DIR)
     proc = subprocess.run(
@@ -217,36 +239,16 @@ print(json.dumps({{"forbidden": loaded, "lines": res.text_line_count}}))
 
 
 def test_registered_backend_can_be_selected_by_config(tmp_path):
-    from cassiopeia.cli import main as cli_main
-    from cassiopeia.config import load_config
-    from cassiopeia.cues import (
-        ClassicalBackend,
-        available_backends,
-        get_backend,
-        register_backend,
-    )
-    from cassiopeia.synth import generate_synth
-
-    calls = []
-
-    class SpyBackend(ClassicalBackend):
-        name = "spy"
-
-        def extract(self, image_bgr, cfg=None):
-            calls.append(1)
-            result = super().extract(image_bgr, cfg)
-            result.backend = self.name
-            return result
-
-    register_backend("spy", SpyBackend)
-    assert "spy" in available_backends()
-    cfg = load_config()
+    SPY_CALLS.clear()
+    CueBackendRegistry.register("spy", SpyBackend)
+    assert "spy" in CueBackendRegistry.available()
+    cfg = ConfigLoader.load()
     cfg["cues"]["backend"] = "spy"
-    assert get_backend(cfg=cfg).name == "spy"
+    assert CueBackendRegistry.get(cfg=cfg).name == "spy"
 
     pdf = tmp_path / "spy.pdf"
     truth = tmp_path / "spy.truth.json"
-    generate_synth("similarity", 1, 7, pdf, truth)
+    SynthGenerator().generate("similarity", 1, 7, pdf, truth)
     config = tmp_path / "spy.toml"
     config.write_text('[cues]\nbackend = "spy"\n', encoding="utf-8")
     out_pdf = tmp_path / "spy_out.pdf"
@@ -263,20 +265,16 @@ def test_registered_backend_can_be_selected_by_config(tmp_path):
     assert record["stages"]["cues_before"]["backend"] == "spy"
     assert record["stages"]["cues_after"]["backend"] == "spy"
     # Called once for the input cues and once for the output cues.
-    assert len(calls) >= 2
+    assert len(SPY_CALLS) >= 2
 
 
 def test_default_toml_mirrors_default_config():
-    from cassiopeia.config import DEFAULT_CONFIG, load_config
-
-    loaded = load_config(REPO_ROOT / "config" / "default.toml")
+    loaded = ConfigLoader.load(REPO_ROOT / "config" / "default.toml")
     assert loaded == DEFAULT_CONFIG
     assert loaded["cues"]["backend"] == "classical"
 
 
 def test_cues_package_source_has_no_deep_learning_imports():
-    import ast
-
     forbidden = {
         "torch", "tensorflow", "keras", "jax", "onnx", "onnxruntime",
         "paddle", "transformers", "ultralytics", "detectron2", "timm",
@@ -294,13 +292,11 @@ def test_cues_package_source_has_no_deep_learning_imports():
 
 
 def test_full_frame_rectified_page_has_rectangular_boundary():
-    from cassiopeia.config import load_config
-    from cassiopeia.cues import get_backend
-    from cassiopeia.synth.page import render_flat_page
-
-    rgb = render_flat_page("text", 240, 320, seed=2)
+    rgb = FlatPageRenderer().render("text", 240, 320, seed=2)
     bgr = np.ascontiguousarray(rgb[:, :, ::-1])
-    result = get_backend("classical", load_config()).extract(bgr, load_config())
+    result = CueBackendRegistry.get("classical", ConfigLoader.load()).extract(
+        bgr, ConfigLoader.load()
+    )
     assert result.boundary_found is True
     assert result.boundary_quad_residual == 0.0
     assert result.boundary_rectangularity == 1.0

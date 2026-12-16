@@ -6,8 +6,11 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pymupdf
 import pytest
 
+from cassiopeia.classify import DeformationClassifier
+from cassiopeia.config import DEFAULT_CONFIG, ConfigLoader
 from pdf_helpers import add_raster_page, read_log, render_at_image_resolution, save_pdf
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -193,8 +196,6 @@ def test_blank_borderless_page_is_unclassified_passthrough_with_flags(tmp_path, 
     assert rec["color_type"] is None
     assert "photometric_skipped" in rec["photometric_flags"]
     assert rec["stages"]["photometric"].get("skipped") is True
-    import pymupdf
-
     out_doc = pymupdf.open(str(out_pdf))
     restored = render_at_image_resolution(out_doc, 0, white)
     out_doc.close()
@@ -206,8 +207,6 @@ def test_mixed_pdf_runs_one_to_one_and_logs_classifier_fields(tmp_path, run_cli)
     out_pdf, records = _rectify(
         run_cli, tmp_path, pdf, name="mixed_out", config=_no_photometric_config(tmp_path)
     )
-    import pymupdf
-
     out_doc = pymupdf.open(str(out_pdf))
     assert len(out_doc) == 6
     out_doc.close()
@@ -300,10 +299,7 @@ def test_crease_pages_split_and_stitch_through_crease_branch(tmp_path, run_cli):
 
 
 def test_classifier_rules_are_pure_and_handle_crease_evidence():
-    from cassiopeia.classify import classify
-    from cassiopeia.config import load_config
-
-    cfg = load_config()
+    cfg = ConfigLoader.load()
     base = {
         "boundary_quad_residual": 0.0008,
         "boundary_rectangularity": 0.99,
@@ -322,7 +318,7 @@ def test_classifier_rules_are_pure_and_handle_crease_evidence():
         "boundary_height_sag": 0.0001,
         "boundary_kink_residual": 0.0,
     }
-    flat = classify(dict(base), cfg)
+    flat = DeformationClassifier.classify(dict(base), cfg)
     assert flat.deformation_class == "flat"
     assert flat.confidence >= 0.5
 
@@ -335,7 +331,7 @@ def test_classifier_rules_are_pure_and_handle_crease_evidence():
             "boundary_height_sag": 0.02,
         }
     )
-    curved = classify(curved_feats, cfg)
+    curved = DeformationClassifier.classify(curved_feats, cfg)
     assert curved.deformation_class == "smoothly_curved"
     assert curved.confidence >= 0.5
 
@@ -348,14 +344,14 @@ def test_classifier_rules_are_pure_and_handle_crease_evidence():
             "ridge_present": False,
         }
     )
-    sign_res = classify(sign_only, cfg)
+    sign_res = DeformationClassifier.classify(sign_only, cfg)
     assert sign_res.deformation_class != "creased"
 
     # Ridge evidence alone (e.g. shading band) is insufficient.
     ridge_feats = dict(curved_feats)
     ridge_feats["ridge_present"] = True
     ridge_feats["curvature_sign_change"] = False
-    ridge = classify(ridge_feats, cfg)
+    ridge = DeformationClassifier.classify(ridge_feats, cfg)
     assert ridge.deformation_class != "creased"
 
     # Both evidences together -> creased.
@@ -370,7 +366,7 @@ def test_classifier_rules_are_pure_and_handle_crease_evidence():
             "sign_right": 1,
         }
     )
-    creased = classify(creased_feats, cfg)
+    creased = DeformationClassifier.classify(creased_feats, cfg)
     assert creased.deformation_class == "creased"
     assert creased.crease_candidate is True
 
@@ -384,13 +380,13 @@ def test_classifier_rules_are_pure_and_handle_crease_evidence():
             "boundary_height_sag": 0.02,
         }
     )
-    kink = classify(kink_feats, cfg)
+    kink = DeformationClassifier.classify(kink_feats, cfg)
     assert kink.deformation_class != "creased"
     assert kink.features["ridge_present"] is False
 
     unclassified_feats = dict(base)
     unclassified_feats.update({"cue_sufficiency": False, "text_line_count": 0, "coverage": 0.0})
-    unclassified = classify(unclassified_feats, cfg)
+    unclassified = DeformationClassifier.classify(unclassified_feats, cfg)
     assert unclassified.deformation_class == "unclassified"
     assert unclassified.confidence <= 0.49
 
@@ -411,9 +407,7 @@ def test_classifier_thresholds_are_configurable(tmp_path, run_cli):
 
 
 def test_default_toml_contains_classifier_defaults():
-    from cassiopeia.config import DEFAULT_CONFIG, load_config
-
-    loaded = load_config(REPO_ROOT / "config" / "default.toml")
+    loaded = ConfigLoader.load(REPO_ROOT / "config" / "default.toml")
     assert loaded == DEFAULT_CONFIG
     assert "classifier" in loaded
     for key in (

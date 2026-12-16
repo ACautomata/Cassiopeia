@@ -2,12 +2,12 @@
 
 Public API
 ----------
-``generate_pages(family=..., pages=..., seed=..., width=..., height=..., content=...)``
+``SynthPageGenerator().generate(family=..., pages=..., seed=..., width=..., height=..., content=...)``
     In-memory generation of ``PageSpec`` records (flat source, deformed image,
     truth params and deformation field). Reused by later tickets for tests.
-``generate_synth(...)``
+``SynthGenerator().generate(...)``
     Generate pages and write the PDF + truth JSON sidecar.
-``read_truth(path)``
+``TruthSidecar.read(path)``
     Read a truth JSON sidecar.
 ``deform``
     Pure geometry module: six families, forward/inverse maps, 3D embeddings,
@@ -21,23 +21,22 @@ from cassiopeia.synth.deform import (
     FAMILIES,
     FIELD_STEP,
     Deformation,
-    make_deformation,
-    sample_params,
+    DeformationSampler,
 )
 from cassiopeia.synth.generator import (
     DEFAULT_HEIGHT,
     DEFAULT_WIDTH,
     TRUTH_VERSION,
+    PagePlan,
+    PageSeed,
     PageSpec,
-    build_truth,
-    generate_pages,
-    generate_synth,
-    parse_families,
-    read_truth,
-    resolve_contents,
-    write_synth_pdf,
-    write_truth,
+    PngEncoder,
+    SynthGenerator,
+    SynthPageGenerator,
+    SynthPdfWriter,
+    TruthSidecar,
 )
+from cassiopeia.synth.page import FlatPageRenderer, TextLinePainter
 
 __all__ = [
     "BACKGROUND_RGB",
@@ -48,17 +47,17 @@ __all__ = [
     "FIELD_STEP",
     "TRUTH_VERSION",
     "Deformation",
+    "DeformationSampler",
+    "FlatPageRenderer",
+    "PagePlan",
+    "PageSeed",
     "PageSpec",
-    "build_truth",
+    "PngEncoder",
+    "SynthGenerator",
+    "SynthPageGenerator",
+    "SynthPdfWriter",
+    "TextLinePainter",
+    "TruthSidecar",
     "deform",
-    "generate_pages",
-    "generate_synth",
-    "make_deformation",
     "page",
-    "parse_families",
-    "read_truth",
-    "resolve_contents",
-    "sample_params",
-    "write_synth_pdf",
-    "write_truth",
 ]

@@ -1,0 +1,12 @@
+"""Fixture: nested classes violate R4."""
+
+
+class Outer:
+    class Inner:
+        pass
+
+    def build(self):
+        class Local:
+            pass
+
+        return Local

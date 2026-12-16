@@ -5,8 +5,8 @@ into a :class:`CueResult`: page boundary metrics, text-line baselines and
 curvature statistics, vertical strokes, and a cue sufficiency verdict.
 
 The default backend is ``"classical"`` (classical CV only).  Deep-detector
-backends can be plugged in through :func:`register_backend` without changing
-the classifier or pipeline.
+backends can be plugged in through :meth:`CueBackendRegistry.register` without
+changing the classifier or pipeline.
 """
 
 from __future__ import annotations
@@ -71,16 +71,18 @@ class CueResult:
             "curvature_mean": float(self.curvature_mean),
             "curvature_abs_mean": float(self.curvature_abs_mean),
             "curvature_sign_consistency": float(self.curvature_sign_consistency),
-            "text_line_residual": _opt_float(self.text_line_residual),
-            "horizontal_slope_mean_deg": _opt_float(self.horizontal_slope_mean_deg),
+            "text_line_residual": self._json_float(self.text_line_residual),
+            "horizontal_slope_mean_deg": self._json_float(
+                self.horizontal_slope_mean_deg
+            ),
             "vertical_stroke_count": int(self.vertical_stroke_count),
             "vertical_stroke_straightness": float(self.vertical_stroke_straightness),
-            "vertical_stroke_mean_angle_deg": _opt_float(
+            "vertical_stroke_mean_angle_deg": self._json_float(
                 self.vertical_stroke_mean_angle_deg
             ),
             "boundary_found": bool(self.boundary_found),
-            "boundary_quad_residual": _opt_float(self.boundary_quad_residual),
-            "boundary_rectangularity": _opt_float(self.boundary_rectangularity),
+            "boundary_quad_residual": self._json_float(self.boundary_quad_residual),
+            "boundary_rectangularity": self._json_float(self.boundary_rectangularity),
             "ridge_count": len(self.ridges),
             "line_curvatures": [float(line["curvature"]) for line in self.text_lines],
             "line_residuals": [
@@ -92,14 +94,14 @@ class CueResult:
             "cue_sufficiency": bool(self.cue_sufficiency),
         }
 
-
-def _opt_float(value):
-    if value is None:
-        return None
-    value = float(value)
-    if value != value or value in (float("inf"), float("-inf")):
-        return None
-    return value
+    @staticmethod
+    def _json_float(value):
+        if value is None:
+            return None
+        value = float(value)
+        if value != value or value in (float("inf"), float("-inf")):
+            return None
+        return value
 
 
 class CueBackend(ABC):
@@ -112,45 +114,50 @@ class CueBackend(ABC):
         """Extract shape cues from a BGR uint8 image using config ``cfg``."""
 
 
-_BACKENDS: dict[str, Any] = {}
+class CueBackendRegistry:
+    """Registry of cue backends selectable by configured name."""
 
+    _backends: dict[str, Any] = {}
 
-def register_backend(name: str, backend) -> None:
-    """Register a cue backend under ``name``.
+    @classmethod
+    def register(cls, name: str, backend) -> None:
+        """Register a cue backend under ``name``.
 
-    ``backend`` may be a :class:`CueBackend` instance, a subclass, or a
-    zero-argument callable returning a backend instance.
-    """
-    if not isinstance(name, str) or not name:
-        raise ValueError("cue backend name must be a non-empty string")
-    _BACKENDS[name] = backend
+        ``backend`` may be a :class:`CueBackend` instance, a subclass, or a
+        zero-argument callable returning a backend instance.
+        """
+        if not isinstance(name, str) or not name:
+            raise ValueError("cue backend name must be a non-empty string")
+        cls._backends[name] = backend
 
+    @classmethod
+    def available(cls) -> list[str]:
+        return sorted(cls._backends)
 
-def available_backends() -> list[str]:
-    return sorted(_BACKENDS)
+    @classmethod
+    def resolve_name(cls, cfg=None) -> str:
+        if cfg is not None:
+            cues_cfg = cfg.get("cues") if isinstance(cfg, dict) else None
+            if isinstance(cues_cfg, dict) and cues_cfg.get("backend"):
+                return str(cues_cfg["backend"])
+        return "classical"
 
-
-def resolve_backend_name(cfg=None) -> str:
-    if cfg is not None:
-        cues_cfg = cfg.get("cues") if isinstance(cfg, dict) else None
-        if isinstance(cues_cfg, dict) and cues_cfg.get("backend"):
-            return str(cues_cfg["backend"])
-    return "classical"
-
-
-def get_backend(name: str | None = None, cfg=None) -> CueBackend:
-    """Return a cue backend by name (or the configured default)."""
-    if name is None:
-        name = resolve_backend_name(cfg)
-    if name not in _BACKENDS:
-        raise UnknownBackendError(
-            f"unknown cues backend {name!r}; available: {', '.join(available_backends())}"
-        )
-    backend = _BACKENDS[name]
-    if isinstance(backend, type):
-        backend = backend()
-    elif not hasattr(backend, "extract") and callable(backend):
-        backend = backend()
-    if not hasattr(backend, "extract"):
-        raise UnknownBackendError(f"cues backend {name!r} does not implement extract()")
-    return backend
+    @classmethod
+    def get(cls, name: str | None = None, cfg=None) -> CueBackend:
+        """Return a cue backend by name (or the configured default)."""
+        if name is None:
+            name = cls.resolve_name(cfg)
+        if name not in cls._backends:
+            raise UnknownBackendError(
+                f"unknown cues backend {name!r}; available: {', '.join(cls.available())}"
+            )
+        backend = cls._backends[name]
+        if isinstance(backend, type):
+            backend = backend()
+        elif not hasattr(backend, "extract") and callable(backend):
+            backend = backend()
+        if not hasattr(backend, "extract"):
+            raise UnknownBackendError(
+                f"cues backend {name!r} does not implement extract()"
+            )
+        return backend
