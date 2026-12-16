@@ -70,6 +70,9 @@ class DataEntry:
     split: Split | None = None
     confirmed: bool = False
     page_range: tuple[int, int] | None = None
+    synthetic: bool = False
+    truth_path: str | None = None
+    truth_checksum: str | None = None
 
     def validate(self) -> None:
         for field_name in _REQUIRED_TEXT_FIELDS:
@@ -109,6 +112,19 @@ class DataEntry:
                 raise DataError(
                     f"entry {self.id!r}: invalid page_range {self.page_range!r}"
                 )
+        if self.synthetic:
+            if not self.truth_path or not self.truth_path.strip():
+                raise DataError(
+                    f"entry {self.id!r}: synthetic entry missing required field 'truth_path'"
+                )
+            if not self.truth_checksum or not _SHA256_RE.match(self.truth_checksum):
+                raise DataError(
+                    f"entry {self.id!r}: synthetic entry missing valid 'truth_checksum'"
+                )
+        elif self.truth_path or self.truth_checksum:
+            raise DataError(
+                f"entry {self.id!r}: non-synthetic entry must not carry synthetic truth"
+            )
 
     @property
     def is_pending_confirmation(self) -> bool:
@@ -183,6 +199,7 @@ class UnpairedSample:
     source: str
     license: str
     checksum: str
+    synthetic: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,3 +217,4 @@ class PairedSample:
     license: str
     checksum: str
     reference_checksum: str
+    synthetic: bool = False
