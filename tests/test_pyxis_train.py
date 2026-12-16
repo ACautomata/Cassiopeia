@@ -1,0 +1,430 @@
+"""Behavior tests for `pyxis train` (CleanRL-style PPO loop) at the CLI seam."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from pyxis.adapters.synthetic import write_synthetic_dataset
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+WIDTH = 96
+HEIGHT = 128
+
+
+def run_pyxis(*args, cwd=None):
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(SRC_DIR) + (
+        os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+    )
+    return subprocess.run(
+        [sys.executable, "-m", "pyxis", *[str(a) for a in args]],
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def make_paired_dataset(tmp_path, *, count=1, seed=0, geometry="homography"):
+    data_dir = tmp_path / "data"
+    write_synthetic_dataset(
+        data_dir,
+        count=count,
+        seed=seed,
+        content="text",
+        geometry=geometry,
+        photometric="none",
+        width=WIDTH,
+        height=HEIGHT,
+        split="train",
+    )
+    manifest = data_dir / "manifest.json"
+    prepared = tmp_path / "prepared"
+    result = run_pyxis("prepare", "--manifest", manifest, "--output", prepared)
+    assert result.returncode == 0, result.stderr
+    return manifest, prepared
+
+
+def make_unpaired_dataset(tmp_path, *, count=1, seed=0, geometry="homography"):
+    paired_dir = tmp_path / "paired_source"
+    write_synthetic_dataset(
+        paired_dir,
+        count=count,
+        seed=seed,
+        content="text",
+        geometry=geometry,
+        photometric="none",
+        width=WIDTH,
+        height=HEIGHT,
+        split="train",
+    )
+    data_dir = tmp_path / "unpaired_data"
+    images = data_dir / "images"
+    images.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for index in range(count):
+        src = paired_dir / "images" / f"synthetic-{seed}-{index:04d}-text-{geometry}.png"
+        dst = images / f"unpaired-{index}.png"
+        dst.write_bytes(src.read_bytes())
+        entries.append(
+            {
+                "id": f"unpaired-{index}",
+                "kind": "unpaired",
+                "source": "Pyxis test fixture (synthetic page)",
+                "download_channel": "local fixture",
+                "license": "CC0-1.0",
+                "terms": "https://creativecommons.org/publicdomain/zero/1.0/",
+                "license_status": "verified",
+                "checksum": sha256(dst),
+                "group": f"unpaired-group-{index}",
+                "path": dst.relative_to(data_dir).as_posix(),
+                "usage": "train",
+                "split": "train",
+            }
+        )
+    manifest = data_dir / "manifest.json"
+    manifest.write_text(
+        json.dumps({"version": 1, "entries": entries}, indent=2), encoding="utf-8"
+    )
+    prepared = tmp_path / "prepared_unpaired"
+    result = run_pyxis("prepare", "--manifest", manifest, "--output", prepared)
+    assert result.returncode == 0, result.stderr
+    return manifest, prepared
+
+
+def train_args(manifest, prepared, output, *, extra=()):
+    return (
+        "train",
+        "--manifest",
+        manifest,
+        "--prepared",
+        prepared,
+        "--output",
+        output,
+        "--split",
+        "train",
+        "--max-steps",
+        "2",
+        "--preview-size",
+        "16",
+        "--hidden-dim",
+        "8",
+        "--pages-per-iteration",
+        "1",
+        "--update-epochs",
+        "1",
+        "--step-cost",
+        "0.25",
+        *extra,
+    )
+
+
+def read_jsonl(path):
+    return [
+        json.loads(line)
+        for line in Path(path).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Slice 1: paired terminal reward end-to-end smoke run
+# ---------------------------------------------------------------------------
+
+
+def test_train_paired_smoke_run_writes_config_metrics_checkpoint_and_report(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    output = tmp_path / "run"
+
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            output,
+            extra=("--reward-mode", "paired", "--seed", "3", "--iterations", "1", "--smoke"),
+        )
+    )
+
+    assert result.returncode == 0, result.stderr
+
+    snapshot = json.loads((output / "config.json").read_text(encoding="utf-8"))
+    assert snapshot["config"]["reward_mode"] == "paired"
+    assert snapshot["config"]["split"] == "train"
+    assert snapshot["config"]["seed"] == 3
+    assert snapshot["manifest_checksum"] == sha256(manifest)
+    assert snapshot["smoke_run"] is True
+
+    metrics = read_jsonl(output / "metrics.jsonl")
+    assert len(metrics) == 1
+    assert metrics[0]["iteration"] == 1
+    assert metrics[0]["mean_steps"] == 2.0
+    assert math.isclose(metrics[0]["mean_step_cost"], 0.5)
+    assert math.isclose(
+        metrics[0]["mean_reward"],
+        metrics[0]["mean_quality_gain"] - metrics[0]["mean_step_cost"],
+    )
+
+    trajectories = read_jsonl(output / "trajectories.jsonl")
+    assert len(trajectories) == 1
+    assert trajectories[0]["termination_reason"] == "max_steps"
+    assert len(trajectories[0]["actions"]) == 2
+    assert trajectories[0]["reward_components"] is not None
+
+    assert (output / "checkpoint_latest.pt").is_file()
+    assert (output / "checkpoint_best.pt").is_file()
+
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+    assert report["smoke_run"] is True
+    assert "does not claim convergence" in report["disclaimer"].lower()
+    assert report["iterations_completed"] == 1
+    assert report["inference_check"]["checkpoint_reloaded"] is True
+    assert report["inference_check"]["nop_termination"]["terminated"] is True
+    assert (
+        report["inference_check"]["nop_termination"]["termination_reason"] == "nop"
+    )
+    assert report["inference_check"]["policy"]["termination_reason"] in {
+        "nop",
+        "max_steps",
+    }
+
+    markdown = (output / "report.md").read_text(encoding="utf-8")
+    assert "smoke" in markdown.lower()
+    assert "does not claim convergence" in markdown.lower()
+
+
+# ---------------------------------------------------------------------------
+# Slice 2: resumable checkpoint and deterministic fixed-seed runs
+# ---------------------------------------------------------------------------
+
+
+def test_train_resume_continues_from_checkpoint_like_uninterrupted_run(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    uninterrupted = tmp_path / "uninterrupted"
+    resumed = tmp_path / "resumed"
+
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            uninterrupted,
+            extra=("--reward-mode", "paired", "--seed", "7", "--iterations", "2"),
+        )
+    )
+    assert result.returncode == 0, result.stderr
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            resumed,
+            extra=("--reward-mode", "paired", "--seed", "7", "--iterations", "1"),
+        )
+    )
+    assert result.returncode == 0, result.stderr
+
+    result = run_pyxis(
+        "train",
+        "--resume",
+        resumed / "checkpoint_latest.pt",
+        "--iterations",
+        "2",
+    )
+    assert result.returncode == 0, result.stderr
+
+    expected = read_jsonl(uninterrupted / "metrics.jsonl")
+    actual = read_jsonl(resumed / "metrics.jsonl")
+    assert [m["iteration"] for m in actual] == [1, 2]
+    for key in (
+        "mean_reward",
+        "mean_quality_gain",
+        "mean_step_cost",
+        "policy_loss",
+        "value_loss",
+        "entropy",
+        "action_counts",
+    ):
+        assert actual[1][key] == pytest.approx(expected[1][key], abs=1e-5), key
+
+    report = json.loads((resumed / "report.json").read_text(encoding="utf-8"))
+    assert report["iterations_completed"] == 2
+    assert report["resume"]["resumed_from"] is not None
+    assert report["resume"]["start_iteration"] == 2
+
+
+def test_train_resume_rejects_incompatible_config(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    output = tmp_path / "run"
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            output,
+            extra=("--reward-mode", "paired", "--seed", "1", "--iterations", "1"),
+        )
+    )
+    assert result.returncode == 0, result.stderr
+
+    result = run_pyxis(
+        "train",
+        "--resume",
+        output / "checkpoint_latest.pt",
+        "--iterations",
+        "2",
+        "--seed",
+        "2",
+    )
+
+    assert result.returncode != 0
+    assert "mismatch" in result.stderr.lower()
+
+
+def test_train_fixed_seed_repeat_is_deterministic(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+
+    for output in (first, second):
+        result = run_pyxis(
+            *train_args(
+                manifest,
+                prepared,
+                output,
+                extra=("--reward-mode", "paired", "--seed", "11", "--iterations", "1"),
+            )
+        )
+        assert result.returncode == 0, result.stderr
+
+    first_metrics = read_jsonl(first / "metrics.jsonl")
+    second_metrics = read_jsonl(second / "metrics.jsonl")
+    assert first_metrics[0]["action_counts"] == second_metrics[0]["action_counts"]
+    for key in ("mean_reward", "policy_loss", "value_loss", "entropy"):
+        assert first_metrics[0][key] == pytest.approx(
+            second_metrics[0][key], abs=1e-6
+        ), key
+
+
+# ---------------------------------------------------------------------------
+# Slice 3: unpaired reward mode, information isolation, output boundary
+# ---------------------------------------------------------------------------
+
+
+def test_train_unpaired_smoke_run_uses_unpaired_reward_without_references(tmp_path):
+    manifest, prepared = make_unpaired_dataset(tmp_path)
+    output = tmp_path / "unpaired_run"
+
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            output,
+            extra=("--reward-mode", "unpaired", "--seed", "5", "--iterations", "1", "--smoke"),
+        )
+    )
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+    assert report["config"]["reward_mode"] == "unpaired"
+    assert report["smoke_run"] is True
+    assert report["inference_check"]["nop_termination"]["termination_reason"] == "nop"
+
+    trajectories = read_jsonl(output / "trajectories.jsonl")
+    components = trajectories[0]["reward_components"]
+    assert {"geometry_gain", "photometric_gain", "content_penalty"} <= set(components)
+    metrics = read_jsonl(output / "metrics.jsonl")
+    assert math.isclose(
+        metrics[0]["mean_reward"],
+        metrics[0]["mean_quality_gain"] - metrics[0]["mean_step_cost"],
+    )
+
+
+def test_train_paired_mode_rejects_unpaired_data(tmp_path):
+    manifest, prepared = make_unpaired_dataset(tmp_path)
+    output = tmp_path / "paired_on_unpaired"
+
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            output,
+            extra=("--reward-mode", "paired", "--iterations", "1"),
+        )
+    )
+
+    assert result.returncode != 0
+    assert "reference" in result.stderr.lower()
+    assert not (output / "report.json").exists()
+
+
+def test_train_refuses_output_directory_inside_git_repository(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    output = repo / "runs" / "exp"
+
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            output,
+            extra=("--reward-mode", "paired", "--iterations", "1"),
+        )
+    )
+
+    assert result.returncode != 0
+    assert "git" in result.stderr.lower()
+    assert not output.exists()
+
+
+def test_train_collects_fixed_length_trajectories_per_page_with_step_cost(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path, count=2)
+    output = tmp_path / "multi_page"
+
+    result = run_pyxis(
+        *train_args(
+            manifest,
+            prepared,
+            output,
+            extra=(
+                "--reward-mode",
+                "paired",
+                "--seed",
+                "2",
+                "--iterations",
+                "1",
+                "--pages-per-iteration",
+                "2",
+            ),
+        )
+    )
+
+    assert result.returncode == 0, result.stderr
+    trajectories = read_jsonl(output / "trajectories.jsonl")
+    assert len(trajectories) == 2
+    for record in trajectories:
+        assert record["steps_used"] == 2
+        assert record["termination_reason"] == "max_steps"
+        components = record["reward_components"]
+        assert math.isclose(
+            record["reward"], components["quality_gain"] - components["step_cost"]
+        )
+    metrics = read_jsonl(output / "metrics.jsonl")
+    assert metrics[0]["pages"] == 2
+    assert math.isclose(
+        metrics[0]["mean_reward"],
+        float(np.mean([record["reward"] for record in trajectories])),
+    )
