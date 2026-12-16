@@ -85,3 +85,25 @@ class BoundaryDegradationEstimator:
         if not math.isfinite(geometry):
             geometry = 0.0
         return RemainingDegradation(geometry=max(0.0, geometry))
+
+
+class PhotometricDegradationEstimator:
+    """Reference-free photometric degradation estimator.
+
+    The photometric component is the sum of illumination unevenness, contrast
+    deficit, paper brightness deficit and paper noise. Content penalty is not
+    an absolute page property; it is computed by the photo tool relative to the
+    page before the candidate is applied.
+    """
+
+    def __init__(self, config=None):
+        self.config = config
+
+    def components(self, page_rgb: np.ndarray) -> dict:
+        from pyxis.adapters.photometric import photometric_degradation
+
+        return photometric_degradation(page_rgb, config=self.config)
+
+    def estimate(self, page_rgb: np.ndarray) -> RemainingDegradation:
+        parts = self.components(page_rgb)
+        return RemainingDegradation(photometric=float(parts["total"]))

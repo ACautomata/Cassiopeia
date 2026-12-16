@@ -164,8 +164,13 @@ def test_all_five_actions_are_always_selectable():
         assert info["steps_used"] == 1
         assert isinstance(info["reason"], str) and info["reason"]
         assert info["action_status"] in {"improved", "converged", "not_applicable", "no_op"}
-        if action_name in {"curved", "crease", "photo"}:
+        if action_name in {"curved", "crease"}:
             assert info["action_status"] == "not_applicable"
+            assert np.array_equal(info["final_page"], page)
+            assert tuple(info["plan"]) == ()
+        if action_name == "photo":
+            # The synthetic perspective page has no photometric degradation.
+            assert info["action_status"] in {"converged", "not_applicable"}
             assert np.array_equal(info["final_page"], page)
             assert tuple(info["plan"]) == ()
 

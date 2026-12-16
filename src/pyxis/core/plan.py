@@ -80,8 +80,11 @@ class PhotometricOp:
     kind: str
     params: tuple[tuple[str, Any], ...] = ()
 
+    def params_dict(self) -> dict:
+        return dict(self.params)
+
     def describe(self) -> dict:
-        return {"kind": self.kind}
+        return {"kind": self.kind, "params": self.params_dict()}
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,9 @@ class RestorationPlan:
 
     def has_geometry(self) -> bool:
         return any(isinstance(op, GeometryOp) for op in self.ops)
+
+    def has_photometric(self) -> bool:
+        return any(isinstance(op, PhotometricOp) for op in self.ops)
 
     def describe(self) -> tuple[dict, ...]:
         return tuple(op.describe() for op in self.ops)

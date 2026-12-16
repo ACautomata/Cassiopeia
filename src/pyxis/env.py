@@ -6,12 +6,16 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
-from pyxis.adapters.degradation import BoundaryDegradationEstimator
+from pyxis.adapters.degradation import (
+    BoundaryDegradationEstimator,
+    PhotometricDegradationEstimator,
+)
 from pyxis.adapters.render import Cv2PageRenderer
 from pyxis.adapters.reward import PairedPageErrorMetric, UnpairedDegradationEstimator
 from pyxis.adapters.tools.crease import CreaseRectificationTool
 from pyxis.adapters.tools.curved import CurvedUnrollTool
 from pyxis.adapters.tools.flat import FlatRectificationTool
+from pyxis.adapters.tools.photo import PhotometricRestorationTool
 from pyxis.core.actions import NUM_ACTIONS, RestorationAction
 from pyxis.core.data import Split
 from pyxis.core.page import PageState
@@ -111,10 +115,14 @@ class PyxisEnv:
         self.step_cost = float(step_cost)
         renderer = renderer if renderer is not None else Cv2PageRenderer(preview_size=preview_size)
         estimator = BoundaryDegradationEstimator()
+        photometric_estimator = PhotometricDegradationEstimator()
         default_tools = {
             RestorationAction.FLAT: FlatRectificationTool(renderer, estimator),
             RestorationAction.CURVED: CurvedUnrollTool(renderer, estimator),
             RestorationAction.CREASE: CreaseRectificationTool(renderer, estimator),
+            RestorationAction.PHOTO: PhotometricRestorationTool(
+                renderer, photometric_estimator
+            ),
         }
         if tools is not None:
             default_tools.update(tools)

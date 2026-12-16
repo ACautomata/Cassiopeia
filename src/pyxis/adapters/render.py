@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from pyxis.adapters.crease import crease_sampling
+from pyxis.adapters.photometric import apply_photometric_op
 from pyxis.adapters.unroll import unroll_sampling
 from pyxis.core.plan import GeometryOp, PhotometricOp, RestorationPlan
 
@@ -19,15 +20,11 @@ def _apply_homography(matrix: np.ndarray, map_x: np.ndarray, map_y: np.ndarray):
 
 
 class Cv2PageRenderer:
-    def __init__(self, preview_size: int = 64):
+    def __init__(self, preview_size: int = 64, photometric_config=None):
         self.preview_size = int(preview_size)
+        self.photometric_config = photometric_config
 
-    def render(self, original: np.ndarray, plan: RestorationPlan) -> np.ndarray:
-        page = np.ascontiguousarray(np.asarray(original)[:, :, :3], dtype=np.uint8)
-        for op in plan.ops:
-            if isinstance(op, PhotometricOp):
-                raise NotImplementedError(f"photometric op {op.kind!r} not implemented yet")
-        geometry_ops = [op for op in plan.ops if isinstance(op, GeometryOp)]
+    def _render_geometry(self, page: np.ndarray, geometry_ops) -> np.ndarray:
         if not geometry_ops:
             return page
         height, width = page.shape[:2]
@@ -75,6 +72,20 @@ class Cv2PageRenderer:
             interpolation=cv2.INTER_LINEAR,
             borderMode=cv2.BORDER_REPLICATE,
         )
+
+    def render(self, original: np.ndarray, plan: RestorationPlan) -> np.ndarray:
+        page = np.ascontiguousarray(np.asarray(original)[:, :, :3], dtype=np.uint8)
+        pending_geometry = []
+        for op in plan.ops:
+            if isinstance(op, GeometryOp):
+                pending_geometry.append(op)
+            elif isinstance(op, PhotometricOp):
+                page = self._render_geometry(page, pending_geometry)
+                pending_geometry = []
+                page = apply_photometric_op(page, op, self.photometric_config)
+            else:
+                raise NotImplementedError(f"unsupported plan op {op!r}")
+        return self._render_geometry(page, pending_geometry)
 
     def preview(self, page: np.ndarray) -> np.ndarray:
         resized = cv2.resize(
