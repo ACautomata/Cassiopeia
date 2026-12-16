@@ -5,7 +5,16 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from pyxis.adapters.unroll import unroll_sampling
 from pyxis.core.plan import GeometryOp, PhotometricOp, RestorationPlan
+
+
+def _apply_homography(matrix: np.ndarray, map_x: np.ndarray, map_y: np.ndarray):
+    den = matrix[2, 0] * map_x + matrix[2, 1] * map_y + matrix[2, 2]
+    den = np.where(np.abs(den) < 1e-12, 1e-12, den)
+    x = (matrix[0, 0] * map_x + matrix[0, 1] * map_y + matrix[0, 2]) / den
+    y = (matrix[1, 0] * map_x + matrix[1, 1] * map_y + matrix[1, 2]) / den
+    return x, y
 
 
 class Cv2PageRenderer:
@@ -14,23 +23,54 @@ class Cv2PageRenderer:
 
     def render(self, original: np.ndarray, plan: RestorationPlan) -> np.ndarray:
         page = np.ascontiguousarray(np.asarray(original)[:, :, :3], dtype=np.uint8)
-        matrix = None
         for op in plan.ops:
-            if isinstance(op, GeometryOp):
+            if isinstance(op, PhotometricOp):
+                raise NotImplementedError(f"photometric op {op.kind!r} not implemented yet")
+        geometry_ops = [op for op in plan.ops if isinstance(op, GeometryOp)]
+        if not geometry_ops:
+            return page
+        height, width = page.shape[:2]
+
+        # Pure-homography plans keep the direct warpPerspective path.
+        if all(op.kind == "homography" for op in geometry_ops):
+            matrix = None
+            for op in geometry_ops:
                 m = op.as_matrix()
                 matrix = m if matrix is None else m @ matrix
-            elif isinstance(op, PhotometricOp):
-                raise NotImplementedError(f"photometric op {op.kind!r} not implemented yet")
-        if matrix is not None:
-            height, width = page.shape[:2]
-            page = cv2.warpPerspective(
+            return cv2.warpPerspective(
                 page,
                 matrix,
                 (width, height),
                 flags=cv2.INTER_LINEAR,
                 borderMode=cv2.BORDER_REPLICATE,
             )
-        return page
+
+        # Mixed / curved plans: compose every geometry op into one sampling
+        # map from the final output frame back to the original page, then
+        # resample the original exactly once.
+        map_x, map_y = np.meshgrid(
+            np.arange(width, dtype=np.float64),
+            np.arange(height, dtype=np.float64),
+        )
+        for op in reversed(geometry_ops):
+            if op.kind == "homography":
+                try:
+                    inv = np.linalg.inv(op.as_matrix())
+                except np.linalg.LinAlgError as exc:
+                    raise ValueError("singular homography in restoration plan") from exc
+                map_x, map_y = _apply_homography(inv, map_x, map_y)
+            elif op.kind == "unroll":
+                sampling = unroll_sampling(op)
+                map_x, map_y = sampling.index_map(map_x, map_y)
+            else:
+                raise ValueError(f"unknown geometry op kind {op.kind!r}")
+        return cv2.remap(
+            page,
+            map_x.astype(np.float32),
+            map_y.astype(np.float32),
+            interpolation=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
 
     def preview(self, page: np.ndarray) -> np.ndarray:
         resized = cv2.resize(
