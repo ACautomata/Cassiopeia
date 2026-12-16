@@ -477,6 +477,9 @@ def evaluate_dataset(
     notes = [
         "Evaluation runs the environment in inference mode: nop terminates the "
         "rollout immediately and max_steps is the safety termination.",
+        "Paired terminal reward is reference-based ground truth; unpaired "
+        "terminal reward is a proxy estimated without a clean reference and is "
+        "not true restoration quality.",
         "Checkpoint loading dispatches on the checkpoint 'format' field; "
         f"registered formats: {', '.join(registered_checkpoint_formats())}. "
         f"Built-in {CHECKPOINT_FORMAT_V1!r} stores baseline policy specs; "
@@ -499,6 +502,10 @@ def evaluate_dataset(
             "checkpoint_format": checkpoint_format,
         },
         "policies": [summary],
+        "metric_roles": {
+            "paired": "ground_truth",
+            "unpaired": "proxy",
+        },
         "notes": notes,
     }
     _write_text(

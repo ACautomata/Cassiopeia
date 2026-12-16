@@ -5,8 +5,15 @@ from __future__ import annotations
 import argparse
 import sys
 
+from pyxis.adapters.consistency import (
+    DEFAULT_CONSISTENCY_POLICIES,
+    DEFAULT_MIN_SPEARMAN,
+    run_consistency_validation,
+)
 from pyxis.adapters.datasets import prepare_dataset
 from pyxis.adapters.evaluation import POLICY_CHOICES, evaluate_dataset
+from pyxis.adapters.experiment import run_dual_mode_experiment
+from pyxis.adapters.packaging import package_experiment_records
 from pyxis.core.data import DataError
 from pyxis.env import REWARD_MODES
 from pyxis.policies.checkpoint import load_checkpoint
@@ -135,6 +142,116 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Mark the run as an end-to-end smoke run in the report",
     )
+
+    consistency = subparsers.add_parser(
+        "consistency",
+        help="Validate unpaired proxy vs paired ground-truth ranking on frozen pages",
+    )
+    consistency.add_argument("--manifest", required=True, help="Data manifest JSON")
+    consistency.add_argument(
+        "--prepared", required=True, help="Output directory from `pyxis prepare`"
+    )
+    consistency.add_argument(
+        "--split",
+        default="test",
+        choices=("train", "val", "test"),
+        help="Frozen paired split to validate",
+    )
+    consistency.add_argument(
+        "--policies",
+        default=",".join(DEFAULT_CONSISTENCY_POLICIES),
+        help="Comma-separated baseline policies to include as candidates",
+    )
+    consistency.add_argument(
+        "--checkpoint",
+        action="append",
+        default=None,
+        help="Checkpoint to include as a candidate (repeatable)",
+    )
+    consistency.add_argument(
+        "--max-steps", dest="max_steps", type=int, default=5
+    )
+    consistency.add_argument(
+        "--preview-size", dest="preview_size", type=int, default=64
+    )
+    consistency.add_argument("--seed", type=int, default=0)
+    consistency.add_argument(
+        "--min-spearman",
+        dest="min_spearman",
+        type=float,
+        default=DEFAULT_MIN_SPEARMAN,
+        help="Minimum overall Spearman correlation for a consistent verdict",
+    )
+    consistency.add_argument(
+        "--output", required=True, help="Output directory for JSON/Markdown reports (outside git)"
+    )
+
+    experiment = subparsers.add_parser(
+        "experiment",
+        help="Run paired and unpaired training/evaluation and close both reports",
+    )
+    experiment.add_argument("--paired-manifest", dest="paired_manifest", required=True)
+    experiment.add_argument("--paired-prepared", dest="paired_prepared", required=True)
+    experiment.add_argument(
+        "--unpaired-manifest", dest="unpaired_manifest", required=True
+    )
+    experiment.add_argument(
+        "--unpaired-prepared", dest="unpaired_prepared", required=True
+    )
+    experiment.add_argument(
+        "--consistency-manifest", dest="consistency_manifest", required=True
+    )
+    experiment.add_argument(
+        "--consistency-prepared", dest="consistency_prepared", required=True
+    )
+    experiment.add_argument("--output", required=True)
+    experiment.add_argument("--seed", type=int, default=0)
+    experiment.add_argument("--iterations", type=int, default=1)
+    experiment.add_argument("--max-steps", dest="max_steps", type=int, default=5)
+    experiment.add_argument(
+        "--preview-size", dest="preview_size", type=int, default=64
+    )
+    experiment.add_argument("--hidden-dim", dest="hidden_dim", type=int, default=64)
+    experiment.add_argument(
+        "--pages-per-iteration", dest="pages_per_iteration", type=int, default=1
+    )
+    experiment.add_argument(
+        "--update-epochs", dest="update_epochs", type=int, default=1
+    )
+    experiment.add_argument(
+        "--step-cost", dest="step_cost", type=float, default=0.0
+    )
+    experiment.add_argument("--eval-split", dest="eval_split", default="val")
+    experiment.add_argument(
+        "--consistency-split", dest="consistency_split", default="test"
+    )
+    experiment.add_argument(
+        "--policies",
+        default=",".join(DEFAULT_CONSISTENCY_POLICIES),
+        help="Comma-separated baseline policies for consistency candidates",
+    )
+    experiment.add_argument(
+        "--min-spearman",
+        dest="min_spearman",
+        type=float,
+        default=DEFAULT_MIN_SPEARMAN,
+    )
+    experiment.add_argument(
+        "--smoke",
+        action="store_true",
+        help="Mark the run as an end-to-end smoke run in the reports",
+    )
+
+    package = subparsers.add_parser(
+        "package",
+        help="Bundle experiment records into a GitHub Release tar.gz asset",
+    )
+    package.add_argument(
+        "--runs", nargs="+", required=True, help="Run/experiment output directories"
+    )
+    package.add_argument(
+        "--output", required=True, help="Output .tar.gz archive (outside git)"
+    )
     return parser
 
 
@@ -190,6 +307,65 @@ def _run_train(args) -> int:
     return 0
 
 
+def _run_consistency(args) -> int:
+    try:
+        run_consistency_validation(
+            manifest=args.manifest,
+            prepared=args.prepared,
+            split=args.split,
+            policies=args.policies,
+            checkpoints=args.checkpoint,
+            max_steps=args.max_steps,
+            preview_size=args.preview_size,
+            seed=args.seed,
+            min_spearman=args.min_spearman,
+            output=args.output,
+        )
+    except (DataError, ValueError, FileNotFoundError, RuntimeError) as exc:
+        print(f"pyxis consistency: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _run_experiment(args) -> int:
+    try:
+        run_dual_mode_experiment(
+            paired_manifest=args.paired_manifest,
+            paired_prepared=args.paired_prepared,
+            unpaired_manifest=args.unpaired_manifest,
+            unpaired_prepared=args.unpaired_prepared,
+            consistency_manifest=args.consistency_manifest,
+            consistency_prepared=args.consistency_prepared,
+            output=args.output,
+            seed=args.seed,
+            iterations=args.iterations,
+            max_steps=args.max_steps,
+            preview_size=args.preview_size,
+            hidden_dim=args.hidden_dim,
+            pages_per_iteration=args.pages_per_iteration,
+            update_epochs=args.update_epochs,
+            step_cost=args.step_cost,
+            eval_split=args.eval_split,
+            consistency_split=args.consistency_split,
+            policies=args.policies,
+            min_spearman=args.min_spearman,
+            smoke=args.smoke,
+        )
+    except (DataError, ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+        print(f"pyxis experiment: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _run_package(args) -> int:
+    try:
+        package_experiment_records(args.runs, args.output)
+    except (DataError, ValueError, OSError) as exc:
+        print(f"pyxis package: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -199,5 +375,11 @@ def main(argv=None) -> int:
         return _run_evaluate(args)
     if args.command == "train":
         return _run_train(args)
+    if args.command == "consistency":
+        return _run_consistency(args)
+    if args.command == "experiment":
+        return _run_experiment(args)
+    if args.command == "package":
+        return _run_package(args)
     parser.error(f"unknown command {args.command!r}")
     return 2
