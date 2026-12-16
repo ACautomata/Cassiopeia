@@ -141,3 +141,19 @@ def test_ast_fallback_when_ruff_is_unavailable(tmp_path):
     )
     result = _run_stylecheck(tmp_path, env={"PATH": ""})
     _assert_violation(result, path, 3, "R6")
+
+
+def test_imported_interface_and_exception_bases_are_exempt(tmp_path):
+    _install_fixture(
+        tmp_path,
+        "exempt_interface_module.py.fixture",
+        "src/cassiopeia/exempt_interface_module.py",
+    )
+    _install_fixture(
+        tmp_path,
+        "exempt_interface_consumer.py.fixture",
+        "src/cassiopeia/exempt_interface_consumer.py",
+    )
+    result = _run_stylecheck(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == ""

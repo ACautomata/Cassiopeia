@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from cassiopeia.cues.quality import features_from_cues
+from cassiopeia.cues.quality import CueFeatureView
 
 CLASSES = ("flat", "smoothly_curved", "creased", "unclassified")
 
@@ -134,7 +134,7 @@ def build_features(
     :meth:`cassiopeia.geom.crease.CreaseEvidenceDetector.detect`; without it the
     crease features default to "no evidence".
     """
-    features = dict(features_from_cues(cues, cfg))
+    features = dict(CueFeatureView.from_cues(cues, cfg))
     features["boundary_found"] = bool(cues.boundary_found)
     features["ridge_present"] = bool(cues.ridges)
     features["ridge_strength"] = 0.0

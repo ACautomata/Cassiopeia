@@ -8,8 +8,12 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pymupdf
 import pytest
 
+from cassiopeia.classify import classify
+from cassiopeia.config import DEFAULT_CONFIG, load_config
+from cassiopeia.synth import SynthPageGenerator
 from pdf_helpers import add_raster_page, read_log, save_pdf
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -89,13 +93,11 @@ def _truth_crease_x(truth_page):
 
 def test_crease_pages_split_recurse_rectify_and_stitch(tmp_path, run_cli):
     """4 seeds x 5 pages: dual evidence, split blocks, rectification, location."""
-    from cassiopeia.config import load_config
 
     config = load_config()
     crease_cfg = config["crease"]
     line_tol = float(crease_cfg["crease_line_tolerance_px"])
     dev_tol = float(crease_cfg["truth_deviation_tolerance"])
-    import pymupdf
 
     classes = []
     line_errors = []
@@ -215,9 +217,8 @@ def test_crease_pages_split_recurse_rectify_and_stitch(tmp_path, run_cli):
 def test_shading_only_dark_band_is_not_creased(tmp_path, run_cli):
     """A cylinder page with an added dark Gaussian band has a ridge but no
     curvature sign change: it must not be classified creased."""
-    from cassiopeia.synth.generator import generate_pages
 
-    spec = generate_pages("cylinder", 1, seed=0, content="text")[0]
+    spec = SynthPageGenerator().generate("cylinder", 1, seed=0, content="text")[0]
     rgb = spec.image_rgb.copy()
     height, width = rgb.shape[:2]
     xs = np.arange(width, dtype=float) + 0.5
@@ -235,7 +236,6 @@ def test_shading_only_dark_band_is_not_creased(tmp_path, run_cli):
         name="shading_only_out",
         config=_no_photometric_config(tmp_path),
     )
-    import pymupdf
 
     out_doc = pymupdf.open(str(out_pdf))
     assert len(out_doc) == 1
@@ -256,8 +256,6 @@ def test_shading_only_dark_band_is_not_creased(tmp_path, run_cli):
 
 def test_single_crease_evidence_is_insufficient():
     """Classifier dual-evidence rule: ridge-only and sign-change-only reject."""
-    from cassiopeia.classify import classify
-    from cassiopeia.config import load_config
 
     cfg = load_config()
     base = {
@@ -310,8 +308,6 @@ def test_single_crease_evidence_is_insufficient():
 
 def test_mixed_pdf_one_to_one_with_crease_handled(tmp_path, run_cli):
     """Mixed-family PDF: 1:1 output pages, creased pages split and stitched."""
-    from cassiopeia.config import load_config
-    import pymupdf
 
     tol = float(load_config()["crease"]["truth_deviation_tolerance"])
     pdf, truth_path = _synth(
@@ -341,7 +337,6 @@ def test_mixed_pdf_one_to_one_with_crease_handled(tmp_path, run_cli):
 
 
 def test_crease_config_defaults_and_parity():
-    from cassiopeia.config import DEFAULT_CONFIG, load_config
 
     assert "crease" in DEFAULT_CONFIG
     for key in (

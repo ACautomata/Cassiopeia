@@ -9,10 +9,10 @@ from pathlib import Path
 
 from cassiopeia import acceptance
 from cassiopeia.config import load_config
-from cassiopeia.cues import UnknownBackendError, get_backend
+from cassiopeia.cues import CueBackendRegistry, UnknownBackendError
 from cassiopeia.pdf_io import parse_page_size
 from cassiopeia.pipeline import rectify_pdf
-from cassiopeia.synth import generate_synth
+from cassiopeia.synth import SynthGenerator
 
 
 def _page_size_arg(value: str):
@@ -89,7 +89,7 @@ def _run_rectify(args, parser) -> int:
         print(f"cassiopeia rectify: cannot load config {args.config!r}: {exc}", file=sys.stderr)
         return 2
     try:
-        get_backend(cfg=config)
+        CueBackendRegistry.get(cfg=config)
     except UnknownBackendError as exc:
         print(f"cassiopeia rectify: {exc}", file=sys.stderr)
         return 2
@@ -113,7 +113,7 @@ def _run_rectify(args, parser) -> int:
 
 def _run_synth(args, parser) -> int:
     try:
-        generate_synth(
+        SynthGenerator().generate(
             family=args.family,
             pages=args.pages,
             seed=args.seed,

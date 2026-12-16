@@ -12,16 +12,22 @@ import math
 import numpy as np
 import pytest
 
-from cassiopeia.synth import FAMILIES, generate_pages, read_truth
-from cassiopeia.synth import deform
+from cassiopeia.synth import (
+    FAMILIES,
+    Deformation,
+    DeformationSampler,
+    SynthGenerator,
+    SynthPageGenerator,
+    TruthSidecar,
+)
 
 W, H = 480, 640
 
 
 def _deform(family, seed=0, width=W, height=H):
     rng = np.random.default_rng(seed)
-    params = deform.sample_params(family, rng, width, height)
-    return deform.make_deformation(family, params, width, height), params
+    params = DeformationSampler().sample(family, rng, width, height)
+    return Deformation(family, params, width, height), params
 
 
 def _line_residual(points):
@@ -366,23 +372,23 @@ def test_same_seed_gives_identical_params_and_different_seed_differs():
     for family in FAMILIES:
         rng_a = np.random.default_rng(1234)
         rng_b = np.random.default_rng(1234)
-        pa = deform.sample_params(family, rng_a, W, H)
-        pb = deform.sample_params(family, rng_b, W, H)
+        pa = DeformationSampler().sample(family, rng_a, W, H)
+        pb = DeformationSampler().sample(family, rng_b, W, H)
         assert pa == pb
         rng_c = np.random.default_rng(1235)
-        pc = deform.sample_params(family, rng_c, W, H)
+        pc = DeformationSampler().sample(family, rng_c, W, H)
         assert pa != pc
 
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_truth_field_and_rendering_agree_in_sample(family):
-    specs = generate_pages(
+    specs = SynthPageGenerator().generate(
         family=family, pages=2, seed=21, width=W, height=H, content="text"
     )
     assert len(specs) == 2
     for spec in specs:
         assert spec.family == family
-        d = deform.make_deformation(family, spec.params, W, H)
+        d = Deformation(family, spec.params, W, H)
         field = spec.deformation_field
         step = field["step"]
         assert step > 0
@@ -456,11 +462,9 @@ def test_truth_field_and_rendering_agree_in_sample(family):
 
 
 def test_read_truth_reads_generated_json(tmp_path):
-    from cassiopeia.synth import generate_synth
-
     out_pdf = tmp_path / "s.pdf"
     truth_path = tmp_path / "t.json"
-    generate_synth(
+    SynthGenerator().generate(
         "similarity",
         pages=2,
         seed=7,
@@ -470,7 +474,7 @@ def test_read_truth_reads_generated_json(tmp_path):
         height=H,
         content="text",
     )
-    truth = read_truth(truth_path)
+    truth = TruthSidecar.read(truth_path)
     assert truth["version"] == 1
     assert truth["seed"] == 7
     assert len(truth["pages"]) == 2

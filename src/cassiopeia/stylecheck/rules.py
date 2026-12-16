@@ -115,8 +115,195 @@ class FreeFunctionRule:
         return isinstance(node, ast.Constant) and node.value == "__main__"
 
 
+class ImportedBaseResolver:
+    """Resolve imported base classes to decide whether they are interfaces or exceptions."""
+
+    def __init__(self) -> None:
+        self._trees: dict[Path, ast.Module | None] = {}
+        self._kinds: dict[tuple[Path, str], str | None] = {}
+        self._visiting: set[tuple[Path, str]] = set()
+
+    def kind_of(self, source: SourceFile, base: ast.AST) -> str | None:
+        return self._kind_in(source.path, source.tree, base)
+
+    def _kind_in(self, path: Path, tree: ast.Module, base: ast.AST) -> str | None:
+        unwrapped = self._unwrap(base)
+        if isinstance(unwrapped, ast.Name):
+            target = self._imported_symbols(path, tree).get(unwrapped.id)
+            if target is None:
+                return None
+            return self._class_kind(target[0], target[1])
+        if isinstance(unwrapped, ast.Attribute):
+            dotted = self._dotted_name(unwrapped)
+            if dotted is None:
+                return None
+            module_name, _, class_name = dotted.rpartition(".")
+            module_path = self._module_aliases(path, tree).get(module_name)
+            if module_path is None:
+                return None
+            return self._class_kind(module_path, class_name)
+        return None
+
+    def _class_kind(self, module_path: Path, class_name: str) -> str | None:
+        key = (module_path, class_name)
+        if key in self._kinds:
+            return self._kinds[key]
+        if key in self._visiting:
+            return None
+        tree = self._tree(module_path)
+        if tree is None:
+            self._kinds[key] = None
+            return None
+        node = self._find_class(tree, class_name)
+        if node is None:
+            self._visiting.add(key)
+            reexport = self._imported_symbols(module_path, tree).get(class_name)
+            kind = (
+                self._class_kind(reexport[0], reexport[1])
+                if reexport is not None
+                else None
+            )
+            self._visiting.discard(key)
+            self._kinds[key] = kind
+            return kind
+        self._visiting.add(key)
+        kind: str | None = None
+        for base in node.bases:
+            base_kind = self._base_kind(module_path, tree, base)
+            if base_kind == "exception":
+                kind = "exception"
+                break
+            if base_kind == "interface":
+                kind = "interface"
+        self._visiting.discard(key)
+        self._kinds[key] = kind
+        return kind
+
+    def _base_kind(self, path: Path, tree: ast.Module, base: ast.AST) -> str | None:
+        unwrapped = self._unwrap(base)
+        if isinstance(unwrapped, ast.Name):
+            name = unwrapped.id
+            if name in INTERFACE_BASE_NAMES:
+                return "interface"
+            if name in EXCEPTION_BASE_NAMES or name.endswith(
+                ("Error", "Exception")
+            ):
+                return "exception"
+            target = self._imported_symbols(path, tree).get(name)
+            if target is not None:
+                return self._class_kind(target[0], target[1])
+            if self._find_class(tree, name) is not None:
+                return self._class_kind(path, name)
+            return None
+        if isinstance(unwrapped, ast.Attribute):
+            return self._kind_in(path, tree, unwrapped)
+        return None
+
+    def _imported_symbols(
+        self, path: Path, tree: ast.Module
+    ) -> dict[str, tuple[Path, str]]:
+        symbols: dict[str, tuple[Path, str]] = {}
+        for stmt in tree.body:
+            if not isinstance(stmt, ast.ImportFrom) or not stmt.module:
+                continue
+            module_path = self._module_path(path, stmt.module, stmt.level)
+            if module_path is None:
+                continue
+            for alias in stmt.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                symbols[local] = (module_path, alias.name)
+        return symbols
+
+    def _module_aliases(self, path: Path, tree: ast.Module) -> dict[str, Path]:
+        aliases: dict[str, Path] = {}
+        for stmt in tree.body:
+            if not isinstance(stmt, ast.Import):
+                continue
+            for alias in stmt.names:
+                module_path = self._module_path(path, alias.name, 0)
+                if module_path is None:
+                    continue
+                if alias.asname:
+                    aliases[alias.asname] = module_path
+                else:
+                    aliases[alias.name] = module_path
+                    root = alias.name.split(".")[0]
+                    root_path = self._module_path(path, root, 0)
+                    if root_path is not None:
+                        aliases.setdefault(root, root_path)
+        return aliases
+
+    def _module_path(self, source_path: Path, module_name: str, level: int) -> Path | None:
+        src_dir = self._source_root(source_path)
+        if src_dir is None:
+            return None
+        if level > 0:
+            try:
+                relative = source_path.resolve().relative_to(src_dir.resolve())
+            except ValueError:
+                return None
+            package_parts = list(relative.with_suffix("").parts[:-1])
+            keep = len(package_parts) - (level - 1)
+            if keep < 0:
+                return None
+            parts = package_parts[:keep] + module_name.split(".")
+        else:
+            parts = module_name.split(".")
+        candidate = src_dir.joinpath(*parts)
+        if candidate.with_suffix(".py").is_file():
+            return candidate.with_suffix(".py")
+        if (candidate / "__init__.py").is_file():
+            return candidate / "__init__.py"
+        return None
+
+    def _source_root(self, source_path: Path) -> Path | None:
+        for parent in source_path.resolve().parents:
+            if parent.name == "src" and (parent / "cassiopeia").is_dir():
+                return parent
+            if (parent / "src" / "cassiopeia").is_dir():
+                return parent / "src"
+        return None
+
+    def _tree(self, path: Path) -> ast.Module | None:
+        if path not in self._trees:
+            try:
+                self._trees[path] = ast.parse(
+                    path.read_text(encoding="utf-8"), filename=str(path)
+                )
+            except (OSError, SyntaxError):
+                self._trees[path] = None
+        return self._trees[path]
+
+    def _find_class(self, tree: ast.Module, class_name: str) -> ast.ClassDef | None:
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == class_name:
+                return node
+        return None
+
+    def _unwrap(self, base: ast.AST) -> ast.AST:
+        while isinstance(base, ast.Subscript):
+            base = base.value
+        return base
+
+    def _dotted_name(self, node: ast.AST) -> str | None:
+        parts: list[str] = []
+        current = node
+        while isinstance(current, ast.Attribute):
+            parts.append(current.attr)
+            current = current.value
+        if not isinstance(current, ast.Name):
+            return None
+        parts.append(current.id)
+        return ".".join(reversed(parts))
+
+
 class InheritanceRule:
     """R2: no implementation inheritance; interfaces and exceptions are exempt."""
+
+    def __init__(self, resolver: ImportedBaseResolver | None = None) -> None:
+        self.resolver = resolver if resolver is not None else ImportedBaseResolver()
 
     def check(self, source: SourceFile) -> list[Violation]:
         classes = [
@@ -130,6 +317,8 @@ class InheritanceRule:
                 continue
             for base in node.bases:
                 if self._is_exempt_base(base, interface_names, exception_names):
+                    continue
+                if self.resolver.kind_of(source, base) in {"interface", "exception"}:
                     continue
                 violations.append(
                     Violation(

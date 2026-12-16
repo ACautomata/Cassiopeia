@@ -12,10 +12,10 @@ import pymupdf
 
 from cassiopeia.classify import build_features, classify
 from cassiopeia.cues import (
+    CueBackendRegistry,
+    CueFeatureView,
     CueResult,
-    features_from_cues,
-    get_backend,
-    score_quality,
+    RectificationQuality,
 )
 from cassiopeia.geom import (
     FlatRectifier,
@@ -40,7 +40,7 @@ from cassiopeia.geom.unroll import (
     TruthDeviationEvaluator,
 )
 from cassiopeia.logging_jsonl import write_jsonl
-from cassiopeia.synth import read_truth
+from cassiopeia.synth import TruthSidecar
 from cassiopeia.pdf_io import (
     extract_page_raster,
     passthrough_page,
@@ -581,7 +581,7 @@ def _apply_crease_geometry(
     # Split along the crease line into two block rasters and re-run cues +
     # classification on each block independently.
     if backend is None:
-        backend = get_backend(cfg=config)
+        backend = CueBackendRegistry.get(cfg=config)
     left_rgb, right_rgb, xi = _split_block_images(rgb, crease_x)
     block_cfg = _block_classifier_config(config)
     block_defs = [
@@ -915,7 +915,7 @@ def _truth_pages(truth) -> dict:
     if truth is None:
         return {}
     if isinstance(truth, (str, Path)):
-        truth = read_truth(truth)
+        truth = TruthSidecar.read(truth)
     if not isinstance(truth, dict):
         return {}
     out = {}
@@ -929,15 +929,15 @@ def _apply_cues(
     record, input_rgb, output_rgb, config, before_result=None, features=None
 ) -> None:
     """Compute before/after shape cues and quality scores for a raster page."""
-    backend = get_backend(cfg=config)
+    backend = CueBackendRegistry.get(cfg=config)
     if before_result is not None:
         before, err_before = before_result
     else:
         before, err_before = _extract_cues(backend, input_rgb, config)
     after, err_after = _extract_cues(backend, output_rgb, config)
 
-    quality_before = score_quality(before, config)
-    quality_after = score_quality(after, config)
+    quality_before = RectificationQuality.score(before, config)
+    quality_after = RectificationQuality.score(after, config)
 
     record["shape_cues_used"] = before.shape_cues_used()
     record["cue_sufficiency"] = bool(before.cue_sufficiency)
@@ -948,7 +948,7 @@ def _apply_cues(
     record["text_line_residual_after"] = after.text_line_residual
     record["vertical_stroke_straightness"] = float(before.vertical_stroke_straightness)
     record["features"] = (
-        dict(features) if features is not None else features_from_cues(before, config)
+        dict(features) if features is not None else CueFeatureView.from_cues(before, config)
     )
     record["quality_score_before"] = quality_before
     record["quality_score_after"] = quality_after
@@ -1012,7 +1012,7 @@ def process_page(
 
     # Probe cues on the input once; reused for the T7 classifier features and
     # for the before-cues stage (after cues are computed on the output).
-    backend = get_backend(cfg=config)
+    backend = CueBackendRegistry.get(cfg=config)
     before_result = _extract_cues(backend, raster.rgb, config)
     truth_page = None
     if truth_pages:

@@ -2,27 +2,21 @@
 
 from cassiopeia.cues.base import (
     CueBackend,
+    CueBackendRegistry,
     CueResult,
     UnknownBackendError,
-    available_backends,
-    get_backend,
-    register_backend,
-    resolve_backend_name,
 )
 from cassiopeia.cues.classical import ClassicalBackend
-from cassiopeia.cues.quality import features_from_cues, score_quality
+from cassiopeia.cues.quality import CueFeatureView, RectificationQuality
 
-register_backend("classical", ClassicalBackend)
+CueBackendRegistry.register("classical", ClassicalBackend)
 
 __all__ = [
     "ClassicalBackend",
     "CueBackend",
+    "CueBackendRegistry",
+    "CueFeatureView",
     "CueResult",
+    "RectificationQuality",
     "UnknownBackendError",
-    "available_backends",
-    "features_from_cues",
-    "get_backend",
-    "register_backend",
-    "resolve_backend_name",
-    "score_quality",
 ]
