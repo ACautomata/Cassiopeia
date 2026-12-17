@@ -78,7 +78,7 @@ class PolicyCheckpointStore:
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"checkpoint {path} has an invalid payload: {exc}") from exc
         payload = torch.load(
-            io.BytesIO(raw), map_location=map_location, weights_only=False
+            io.BytesIO(raw), map_location=map_location, weights_only=True
         )
         if not isinstance(payload, dict) or "policy_state_dict" not in payload:
             raise ValueError(f"{path} is not a Pyxis policy checkpoint")
@@ -91,6 +91,7 @@ class PolicyCheckpointStore:
         policy = VisualActorCritic(**policy_config)
         policy.load_state_dict(payload["policy_state_dict"])
         policy.eval()
+        policy.checkpoint_metadata = dict(payload.get("metadata") or {})
         return LoadedCheckpoint(
             policy=policy,
             policy_config=policy_config,

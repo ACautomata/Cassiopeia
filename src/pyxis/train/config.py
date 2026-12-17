@@ -29,6 +29,7 @@ DEFAULT_TRAIN_SETTINGS = {
     "update_epochs": 4,
     "num_minibatches": 1,
     "pages_per_iteration": 1,
+    "validation_interval": 1,
     "iterations": 1,
     "hidden_dim": 64,
     "smoke": False,
@@ -53,6 +54,7 @@ RESUME_COMPAT_FIELDS = (
     "update_epochs",
     "num_minibatches",
     "pages_per_iteration",
+    "validation_interval",
     "hidden_dim",
 )
 
@@ -79,6 +81,7 @@ class TrainConfig:
     update_epochs: int = 4
     num_minibatches: int = 1
     pages_per_iteration: int = 1
+    validation_interval: int = 1
     iterations: int = 1
     hidden_dim: int = 64
     smoke: bool = False
@@ -114,6 +117,7 @@ class TrainConfig:
             "update_epochs",
             "num_minibatches",
             "pages_per_iteration",
+            "validation_interval",
             "iterations",
             "hidden_dim",
         ):

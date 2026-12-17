@@ -115,6 +115,9 @@ class CheckpointRegistry:
                 f"registered formats: {formats}"
             )
         policy = loader(payload, checkpoint_path)
+        if format_name == "pyxis-visual-ppo-v1":
+            metadata = getattr(policy, "checkpoint_metadata", {})
+            policy.checkpoint_training_config = dict(metadata.get("config", {}))
         if not hasattr(policy, "act") or not callable(policy.act):
             raise CheckpointError(
                 f"checkpoint {checkpoint_path}: loader for {format_name!r} did not "

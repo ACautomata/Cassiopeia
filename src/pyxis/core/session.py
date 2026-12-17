@@ -152,9 +152,18 @@ class RestorationSession:
             outcome = self._tool_for(action).apply(state)
             plan = outcome.plan
             if plan != state.plan:
-                final = self.renderer.render(state.original, plan)
+                final = (
+                    outcome.candidate_page
+                    if outcome.candidate_page is not None
+                    else self.renderer.render(state.original, plan)
+                )
                 preview = self.renderer.preview(final)
             else:
+                final = (
+                    outcome.current_page
+                    if outcome.current_page is not None
+                    else self.renderer.render(state.original, plan)
+                )
                 preview = state.preview
             new_state = state.with_action(action, plan, preview)
             report = outcome.report
@@ -164,7 +173,11 @@ class RestorationSession:
         truncated = (not terminated) and new_state.steps_used >= self.max_steps
         if truncated:
             termination_reason = "max_steps"
-        final_page = self.renderer.render(new_state.original, new_state.plan)
+        final_page = (
+            final
+            if action is not RestorationAction.NOP
+            else self.renderer.render(new_state.original, new_state.plan)
+        )
         if terminated or truncated:
             breakdown = self.reward.evaluate(
                 original=new_state.original,

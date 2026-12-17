@@ -52,6 +52,10 @@ class ConsistencyMarkdownRenderer:
                 f"- spearman rank correlation: "
                 f"{fmt(summary['spearman_rank_correlation'])}",
                 f"- kendall tau: {fmt(summary['kendall_tau'])}",
+                f"- mean per-page spearman: "
+                f"{fmt(summary['mean_per_page_spearman'])}",
+                f"- excluded unchanged candidates: "
+                f"{summary['excluded_unchanged_candidates']}",
                 f"- mean absolute difference: {fmt(summary['mean_abs_difference'])}",
                 f"- direction disagreements: {summary['direction_disagreement_count']}",
                 f"- proxy-positive/truth-negative: "

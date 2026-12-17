@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+import numpy as np
+
 from pyxis.core.actions import ActionStatus, RestorationAction
 from pyxis.core.degradation import RemainingDegradation
 from pyxis.core.page import PageState
@@ -23,6 +25,8 @@ class ToolReport:
 class ToolOutcome:
     plan: RestorationPlan
     report: ToolReport
+    current_page: np.ndarray | None = None
+    candidate_page: np.ndarray | None = None
 
     @classmethod
     def of(
@@ -32,15 +36,19 @@ class ToolOutcome:
         reason: str,
         before: RemainingDegradation,
         after: RemainingDegradation,
+        current_page: np.ndarray | None = None,
+        candidate_page: np.ndarray | None = None,
     ) -> "ToolOutcome":
         return cls(
-            plan,
-            ToolReport(
+            plan=plan,
+            report=ToolReport(
                 status=status,
                 reason=reason,
                 degradation_before=before,
                 degradation_after=after,
             ),
+            current_page=current_page,
+            candidate_page=candidate_page,
         )
 
 

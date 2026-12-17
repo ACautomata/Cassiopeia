@@ -233,6 +233,7 @@ def test_consistency_reports_groups_correlations_failures_and_proxy_role(
     assert "spearman_rank_correlation" in summary
     assert "kendall_tau" in summary
     assert "mean_abs_difference" in summary
+    assert "mean_per_page_spearman" in summary
     assert summary["unpaired_metric_role"] == "proxy"
     assert summary["paired_metric_role"] == "ground_truth"
     assert summary["verdict"] in {"consistent", "inconsistent", "insufficient_data"}
@@ -272,6 +273,12 @@ def test_consistency_reports_groups_correlations_failures_and_proxy_role(
     assert "ground truth" in markdown.lower() or "ground-truth" in markdown.lower()
     assert "Failure cases" in markdown
     assert "Group" in markdown
+    assert "mean per-page spearman" in markdown.lower()
+    if summary["rank_inversion_count"]:
+        assert any(
+            failure["type"] == "rank_inversion"
+            for failure in report["failure_cases"]
+        )
 
 
 def test_consistency_is_deterministic_for_fixed_seed(frozen_paired, tmp_path):
@@ -338,7 +345,17 @@ def test_consistency_inconsistent_verdict_warns_and_never_calls_proxy_true_quali
     assert "do not interpret" in summary["warning"].lower()
     assert "true restoration quality" in summary["warning"].lower()
     assert "not ground truth" in report["metric_definitions"]["unpaired_quality_gain"].lower()
+    assert summary["rank_inversion_count"] >= 0
+    if summary["rank_inversion_count"]:
+        assert any(
+            failure["type"] == "rank_inversion" for failure in report["failure_cases"]
+        )
+    assert (
+        summary["mean_per_page_spearman"] is None
+        or summary["mean_per_page_spearman"] < 0.5
+    )
     markdown = (output / "report.md").read_text(encoding="utf-8")
+    assert "mean per-page spearman" in markdown.lower()
     assert "Warning" in markdown
     assert "do not interpret" in markdown.lower()
 

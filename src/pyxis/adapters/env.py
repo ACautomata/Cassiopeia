@@ -142,6 +142,11 @@ class PyxisEnv:
         self.max_steps = int(max_steps)
         self.step_cost = float(step_cost)
         renderer = renderer if renderer is not None else Cv2PageRenderer(preview_size=preview_size)
+        if hasattr(renderer, "preview_size") and int(renderer.preview_size) != int(preview_size):
+            raise ValueError(
+                "preview_size must match the injected renderer.preview_size so "
+                "observation_space stays consistent"
+            )
         target = RestorationTarget()
         photometric_estimator = PhotometricDegradationEstimator()
         default_tools = {
@@ -218,7 +223,19 @@ class PyxisEnv:
             step_cost=step_cost,
         )
 
-    def reset(self, *, page_index: int = 0):
+    def reset(self, *, seed=None, options=None, page_index: int | None = None):
+        if seed is not None:
+            if not isinstance(seed, (int, np.integer)) or int(seed) < 0:
+                raise ValueError("seed must be a non-negative integer")
+        resolved_options = dict(options or {})
+        if page_index is None:
+            page_index = int(resolved_options.pop("page_index", 0))
+        else:
+            page_index = int(page_index)
+        if resolved_options:
+            raise ValueError(f"unsupported reset options: {sorted(resolved_options)}")
+        if not 0 <= page_index < len(self.pages):
+            raise IndexError(f"page_index {page_index} is out of range")
         reference = (
             self.references[page_index] if self.references is not None else None
         )

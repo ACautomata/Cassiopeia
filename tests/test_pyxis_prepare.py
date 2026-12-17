@@ -455,3 +455,36 @@ def test_prepare_rejects_reference_checksum_mismatch(tmp_path):
     assert result.returncode != 0
     assert "reference checksum" in result.stderr.lower()
     assert not (output / "splits.json").exists()
+
+
+def test_env_rechecks_source_policy_after_prepare(tmp_path):
+    entry = _base_entry(tmp_path, "source-after", "source-group", seed=8)
+    entry["split"] = "train"
+    result, output = prepare(tmp_path, [entry])
+    assert result.returncode == 0, result.stderr
+    entry["source_id"] = "unknown-source-after-prepare"
+    manifest = write_manifest(tmp_path, [entry])
+    with pytest.raises(ValueError, match="unknown source_id"):
+        PyxisEnv.from_prepared(
+            manifest=manifest, output_dir=output, split="train", reward_mode="paired"
+        )
+
+
+def test_env_rechecks_synthetic_real_group_isolation_after_prepare(tmp_path):
+    real = _base_entry(tmp_path, "real", "real-group", seed=9)
+    real["split"] = "train"
+    synthetic = _base_entry(tmp_path, "synthetic", "synthetic-group", seed=10)
+    synthetic["split"] = "train"
+    synthetic["synthetic"] = True
+    truth = tmp_path / "truth.json"
+    truth.write_text('{"synthetic": true}', encoding="utf-8")
+    synthetic["truth_path"] = "truth.json"
+    synthetic["truth_checksum"] = sha256(truth)
+    result, output = prepare(tmp_path, [real, synthetic])
+    assert result.returncode == 0, result.stderr
+    synthetic["group"] = real["group"]
+    manifest = write_manifest(tmp_path, [real, synthetic])
+    with pytest.raises(ValueError, match="mixes synthetic and real"):
+        PyxisEnv.from_prepared(
+            manifest=manifest, output_dir=output, split="train", reward_mode="paired"
+        )

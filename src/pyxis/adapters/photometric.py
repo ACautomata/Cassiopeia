@@ -49,7 +49,8 @@ DEFAULTS = {
     "content_color_min_luminance": 40.0,
     "content_color_cast_limit": 0.08,
     "content_structure_corr": 0.9,
-    "content_limit": 0.02,
+    "content_limit": 0.05,
+    "candidate_content_limit": 0.02,
 }
 
 
@@ -70,8 +71,34 @@ class PhotometricSettings:
         )
 
 
+class PageForeground:
+    """Conservative shared fallback for a paper foreground on dark canvas."""
+
+    def mask(self, rgb: np.ndarray) -> np.ndarray:
+        gray = PhotometricSettings.luminance(rgb)
+        corners = (
+            gray[:4, :4], gray[:4, -4:], gray[-4:, :4], gray[-4:, -4:]
+        )
+        corner_values = np.concatenate([corner.ravel() for corner in corners])
+        if not (
+            float(corner_values.mean()) < 110.0
+            and float(corner_values.std()) < 25.0
+        ):
+            return np.ones(gray.shape, dtype=bool)
+        dark = [corner for corner in corners if float(corner.mean()) < 110.0]
+        if not dark:
+            return np.ones(gray.shape, dtype=bool)
+        corner_backgrounds = [float(corner.mean()) for corner in dark]
+        background = float(np.median(corner_backgrounds))
+        difference = np.max(
+            np.abs(rgb.astype(np.float32) - float(background)), axis=2
+        )
+        candidate = difference > 30.0
+        return candidate if candidate.mean() > 0.1 else np.ones(gray.shape, bool)
+
+
 class PageRegionMask:
-    """Boolean mask of the page interior (full frame if no boundary found)."""
+    """Boolean mask of the page interior, with shared foreground fallback."""
 
     @staticmethod
     def of(rgb, config=None) -> np.ndarray:
@@ -89,6 +116,8 @@ class PageRegionMask:
             filled = np.zeros((height, width), dtype=np.uint8)
             cv2.fillPoly(filled, [quad], 1)
             mask = filled.astype(bool)
+        else:
+            mask = PageForeground().mask(rgb)
         return mask
 
 

@@ -537,9 +537,20 @@ def _real_paired_entry(tmp_path, entry_id, group, split=None, seed=0):
 
 
 def test_prepare_rejects_synthetic_entries_in_test_split(tmp_path):
-    _pages, out, _manifest = _synthetic_cli(
-        tmp_path, count=1, seed=1, content="text", geometry="none", split="test"
+    out = tmp_path / "synthetic-test"
+    result = run_pyxis(
+        "synthetic", "--output", out, "--count", 1, "--split", "test"
     )
+    assert result.returncode != 0
+    assert "train" in result.stderr and "val" in result.stderr
+    assert not (out / "manifest.json").exists()
+    _pages, out, _manifest = _synthetic_cli(
+        tmp_path, count=1, seed=1, content="text", geometry="none", split="train"
+    )
+    manifest_path = out / "manifest.json"
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload["entries"][0]["split"] = "test"
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
     prepared = tmp_path / "prepared"
     result = run_pyxis(
         "prepare", "--manifest", out / "manifest.json", "--output", prepared
@@ -723,6 +734,13 @@ def test_scenario_presets_cover_low_cue_misuse_and_extreme(tmp_path):
     assert extreme["truth"]["scenario"]["extreme"]["noise_sigma"] > 0
     assert extreme["truth"]["degradation_order"][-1] == "scenario:extreme"
     assert not np.array_equal(extreme["image_rgb"], normal["image_rgb"])
+    assert extreme["truth"]["geometry"]["params"]["radius_ratio"] == 0.42
+    assert extreme["truth"]["geometry"]["params"]["depth_ratio"] == 1.25
+    extreme_params = extreme["truth"]["geometry"]["params"]
+    assert "projection_refit" in extreme_params
+    assert extreme_params["scale"] > 0.0
+    assert 0.0 <= extreme_params["tx"] <= 480.0
+    assert 0.0 <= extreme_params["ty"] <= 640.0
 
     _pages, out, manifest = _synthetic_cli(
         tmp_path,

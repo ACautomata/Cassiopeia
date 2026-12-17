@@ -189,6 +189,10 @@ def test_train_paired_smoke_run_writes_config_metrics_checkpoint_and_report(tmp_
 
     trajectories = read_jsonl(output / "trajectories.jsonl")
     assert len(trajectories) == 1
+    manifest_entries = json.loads(manifest.read_text(encoding="utf-8"))["entries"]
+    assert trajectories[0]["sample_id"] == manifest_entries[0]["id"]
+    assert trajectories[0]["sample_group"] == manifest_entries[0]["group"]
+    assert trajectories[0]["sample_split"] == "train"
     assert trajectories[0]["termination_reason"] == "max_steps"
     assert len(trajectories[0]["actions"]) == 2
     assert trajectories[0]["reward_components"] is not None
@@ -271,6 +275,111 @@ def test_train_resume_continues_from_checkpoint_like_uninterrupted_run(tmp_path)
     assert report["iterations_completed"] == 2
     assert report["resume"]["resumed_from"] is not None
     assert report["resume"]["start_iteration"] == 2
+
+
+def test_train_resume_discards_records_after_checkpoint_iteration(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    output = tmp_path / "truncated_resume"
+    result = run_pyxis(
+        *train_args(
+            manifest, prepared, output,
+            extra=("--reward-mode", "paired", "--seed", "19", "--iterations", "1"),
+        )
+    )
+    assert result.returncode == 0, result.stderr
+    iteration_one_checkpoint = tmp_path / "iteration-one.pt"
+    iteration_one_checkpoint.write_bytes((output / "checkpoint_latest.pt").read_bytes())
+    result = run_pyxis(
+        "train", "--resume", output / "checkpoint_latest.pt", "--iterations", "2"
+    )
+    assert result.returncode == 0, result.stderr
+    for filename in ("metrics.jsonl", "trajectories.jsonl"):
+        path = output / filename
+        records = read_jsonl(path)
+        assert [record["iteration"] for record in records] == [1, 2]
+        stale = dict(records[1])
+        stale["iteration"] = 3
+        path.write_text(json.dumps(records[0]) + "\n" + json.dumps(stale) + "\n", encoding="utf-8")
+
+    result = run_pyxis(
+        "train", "--resume", iteration_one_checkpoint, "--iterations", "2"
+    )
+    assert result.returncode == 0, result.stderr
+    assert [record["iteration"] for record in read_jsonl(output / "metrics.jsonl")] == [1, 2]
+    trajectories = read_jsonl(output / "trajectories.jsonl")
+    assert [record["iteration"] for record in trajectories] == [1, 2]
+    assert len(trajectories) == 2
+
+
+def test_train_resume_without_val_split_explicitly_records_train_batch_fallback(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    output = tmp_path / "no_val"
+    result = run_pyxis(
+        *train_args(
+            manifest, prepared, output,
+            extra=("--reward-mode", "paired", "--iterations", "1"),
+        )
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+    assert report["checkpoint"]["selection_split"] == "train"
+    assert report["checkpoint"]["selection_fallback"] == "train_batch_no_val_split"
+    metric = read_jsonl(output / "metrics.jsonl")[0]
+    assert metric["validation_reward"] is None
+    assert metric["best_selection_reward"] is not None
+
+
+def test_train_best_checkpoint_uses_val_reward_at_fixed_interval(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path, count=2)
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["entries"][1]["split"] = "val"
+    manifest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    prepared = tmp_path / "prepared_with_val"
+    result = run_pyxis("prepare", "--manifest", manifest, "--output", prepared)
+    assert result.returncode == 0, result.stderr
+    output = tmp_path / "validated_best"
+    result = run_pyxis(
+        *train_args(
+            manifest, prepared, output,
+            extra=("--reward-mode", "paired", "--iterations", "1"),
+        )
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+    assert report["checkpoint"]["selection_split"] == "val"
+    assert report["checkpoint"]["selection_fallback"] is None
+    metric = read_jsonl(output / "metrics.jsonl")[0]
+    assert metric["validation_reward"] is not None
+    assert report["checkpoint"]["best_reward"] == metric["validation_reward"]
+    validation = json.loads(
+        (output / "validation" / "iteration-000001" / "report.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert validation["config"]["split"] == "val"
+
+
+def test_train_resume_new_output_reselects_best_instead_of_keeping_stale_reward(tmp_path):
+    manifest, prepared = make_paired_dataset(tmp_path)
+    original = tmp_path / "original"
+    result = run_pyxis(
+        *train_args(manifest, prepared, original, extra=("--iterations", "1"))
+    )
+    assert result.returncode == 0, result.stderr
+    old_best = json.loads((original / "report.json").read_text(encoding="utf-8"))[
+        "checkpoint"
+    ]["best_reward"]
+    resumed = tmp_path / "new_output"
+    result = run_pyxis(
+        "train", "--resume", original / "checkpoint_latest.pt", "--output", resumed
+    )
+    assert result.returncode == 0, result.stderr
+    checkpoint = json.loads((resumed / "report.json").read_text(encoding="utf-8"))[
+        "checkpoint"
+    ]
+    assert checkpoint["best_reward"] is None
+    assert checkpoint["best_reward"] != old_best
+    assert (resumed / "checkpoint_best.pt").is_file()
 
 
 def test_train_resume_rejects_incompatible_config(tmp_path):

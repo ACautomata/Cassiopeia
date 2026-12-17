@@ -247,7 +247,7 @@ def test_crease_extreme_page_is_monotonic_or_not_applicable():
 
 
 def test_crease_after_curved_does_not_worsen():
-    """Misuse order: curved already rectified the page; crease must not damage it."""
+    """Curved rejects a crease fit or leaves a subsequent crease able to repair it."""
     page = _crease_page(0)
     env = _env(page)
     env.reset()
@@ -257,11 +257,16 @@ def test_crease_after_curved_does_not_worsen():
 
     obs, _, _, _, info = env.step("crease")
 
-    assert info["action_status"] in {"not_applicable", "converged"}
+    assert info["action_status"] in {"improved", "not_applicable", "converged"}
     assert info["reason"]
-    assert np.array_equal(info["final_page"], curved_page)
-    assert tuple(info["plan"]) == curved_plan
     assert info["degradation_after"]["total"] <= info["degradation_before"]["total"]
+    if curved["action_status"] == "improved" or info["action_status"] == "improved":
+        assert info["action_status"] == "improved"
+        source = _synth_spec("crease", 0, "text").source_rgb
+        assert np.abs(info["final_page"].astype(float) - source).mean() < 10.0
+    else:
+        assert np.array_equal(info["final_page"], curved_page)
+        assert tuple(info["plan"]) == curved_plan
     assert env.observation_space.contains(obs)
 
 

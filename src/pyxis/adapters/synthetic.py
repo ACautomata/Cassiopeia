@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 from cassiopeia.synth import deform, page
+from pyxis.adapters.datasets import GitOutputGuard
 from pyxis.adapters.storage import AtomicFileWriter, FileChecksum, ImageFileWriter
 
 CONTENTS = page.CONTENTS
@@ -482,6 +483,23 @@ class SyntheticPageGenerator:
                     geometry_params = self._extreme_geometry_params(
                         family, geometry_params
                     )
+                    if family in {"cylinder", "crease"}:
+                        if family == "cylinder":
+                            cross_section = deform.CylinderCrossSection(
+                                float(geometry_params["radius_ratio"]) * width
+                            )
+                        else:
+                            cross_section = deform.CreaseCrossSection(
+                                geometry_params, width
+                            )
+                        geometry_params = deform.ProjectionFitter.fit(
+                            geometry_params,
+                            width,
+                            height,
+                            cross_section,
+                            focal=float(geometry_params["depth_ratio"]) * width,
+                        )
+                        geometry_params["projection_refit"] = "extreme_cross_section"
                 deformation = deform.Deformation(family, geometry_params, width, height)
                 image = deformation.render(source)
                 field = deformation.field(deform.FIELD_STEP)
@@ -584,6 +602,7 @@ class SyntheticDatasetWriter:
         self.generator = SyntheticPageGenerator()
         self.writer = AtomicFileWriter()
         self.images = ImageFileWriter()
+        self.output_guard = GitOutputGuard()
 
     def write(
         self,
@@ -600,7 +619,10 @@ class SyntheticDatasetWriter:
         group_prefix: str = "synthetic",
         scenario: str = "normal",
     ) -> SyntheticDataset:
+        if split not in {"train", "val"}:
+            raise ValueError("synthetic --split must be train or val, never test")
         out = Path(out_dir)
+        self.output_guard.ensure_outside_git(out)
         pages = self.generator.generate(
             count=count,
             seed=seed,
@@ -647,7 +669,8 @@ class SyntheticDatasetWriter:
                     "license_status": "verified",
                     "checksum": image_checksum,
                     "group": (
-                        f"{group_prefix}/{page_spec.content}/{page_spec.geometry_family}"
+                        f"{group_prefix}/{page_spec.content}/{page_spec.seed}/"
+                        f"{page_spec.page_index}"
                     ),
                     "path": image_rel.as_posix(),
                     "reference_path": reference_rel.as_posix(),
