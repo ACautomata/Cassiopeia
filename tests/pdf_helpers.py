@@ -103,6 +103,7 @@ def assert_rect_approx(actual, expected, tol=1e-6):
 
 def add_jpeg_raster_page(doc, rgb, *, dpi=150.0, quality=92):
     """Append a page whose embedded raster is a JPEG (/DCTDecode) Image XObject."""
+
     height, width = rgb.shape[:2]
     ok, encoded = cv2.imencode(
         ".jpg", rgb[:, :, ::-1], [int(cv2.IMWRITE_JPEG_QUALITY), quality]
@@ -125,5 +126,6 @@ def add_jpeg_raster_page(doc, rgb, *, dpi=150.0, quality=92):
 
 def decode_jpeg_rgb(jpeg_bytes):
     """Reference decode of JPEG bytes to RGB (what the embedded raster contains)."""
+
     arr = cv2.imdecode(np.frombuffer(jpeg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
     return arr[:, :, ::-1].copy()
