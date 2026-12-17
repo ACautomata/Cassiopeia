@@ -1,0 +1,59 @@
+"""Fixture: exempt constructs must pass strict scope."""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from enum import Enum
+from typing import NamedTuple, Protocol
+
+MAX_PAGES = 32
+PageSize = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class PageSpec:
+    width: int
+    height: int
+
+
+class Point(NamedTuple):
+    x: float
+    y: float
+
+
+Pair = NamedTuple("Pair", [("left", int), ("right", int)])
+
+
+class Color(Enum):
+    RED = "red"
+    BLUE = "blue"
+
+
+class Greeter(Protocol):
+    def greet(self) -> str: ...
+
+
+class Shape(ABC):
+    @abstractmethod
+    def area(self) -> float: ...
+
+
+class Square(Shape):
+    def area(self) -> float:
+        return 1.0
+
+
+class DomainError(Exception):
+    pass
+
+
+class SpecificError(DomainError):
+    pass
+
+
+def main() -> int:
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

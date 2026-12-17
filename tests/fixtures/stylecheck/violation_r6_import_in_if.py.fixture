@@ -1,0 +1,4 @@
+"""Fixture: an import inside an if block violates R6."""
+
+if True:
+    import json

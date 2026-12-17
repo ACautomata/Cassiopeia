@@ -1,0 +1,17 @@
+"""Fixture: generic utility class names violate R4."""
+
+
+class PageHelper:
+    pass
+
+
+class StringUtils:
+    pass
+
+
+class Common:
+    pass
+
+
+class ImageTools:
+    pass

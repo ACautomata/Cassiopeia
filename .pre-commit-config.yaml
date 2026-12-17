@@ -1,0 +1,11 @@
+repos:
+  - repo: local
+    hooks:
+      - id: cassiopeia-stylecheck
+        name: cassiopeia style check (R1/R2/R4/R6)
+        entry: env PYTHONPATH=src python -m cassiopeia.stylecheck
+        language: python
+        additional_dependencies:
+          - ruff
+        types: [python]
+        pass_filenames: false

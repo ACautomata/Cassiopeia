@@ -1,0 +1,14 @@
+"""Fixture: dataclass does not exempt inheritance from a concrete base."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+class ConcreteBase:
+    pass
+
+
+@dataclass
+class DerivedSpec(ConcreteBase):
+    width: int

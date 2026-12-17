@@ -14,14 +14,20 @@ release criteria:
 
 from __future__ import annotations
 
+import copy
 import json
 import math
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import pymupdf
 import pytest
 
+from cassiopeia.acceptance import AcceptanceReportBuilder, LogRecordValidator
+from cassiopeia.config import ConfigLoader
 from pdf_helpers import read_log
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -328,28 +334,20 @@ def test_acceptance_report_default_config_passes(tmp_path, run_cli):
     _verify_report_against_artifacts(workdir, report, pages=18)
 
     # Deterministic analysis for the same artifacts/seed.
-    from cassiopeia.acceptance import build_acceptance_report
-    from cassiopeia.config import load_config
-
     kwargs = {
         "input_pdf": workdir / "synth.pdf",
         "output_pdf": workdir / "rectified.pdf",
         "log_path": workdir / "log.jsonl",
         "truth_path": workdir / "synth.truth.json",
-        "config": load_config(),
+        "config": ConfigLoader.load(),
     }
-    first = build_acceptance_report(**kwargs)
-    second = build_acceptance_report(**kwargs)
+    first = AcceptanceReportBuilder(**kwargs).build()
+    second = AcceptanceReportBuilder(**kwargs).build()
     assert first == second == report
 
 
 def test_acceptance_module_entry_records_sample_spot_check(tmp_path, run_cli):
     """``python -m cassiopeia.acceptance`` records a sample PDF spot-check."""
-    import copy
-    import os
-    import subprocess
-    import sys
-
     sample_pdf = tmp_path / "sample.pdf"
     sample_truth = tmp_path / "sample.truth.json"
     synth = run_cli(
@@ -416,12 +414,11 @@ def test_acceptance_module_entry_records_sample_spot_check(tmp_path, run_cli):
 
     # Log-schema validator: complete records pass; missing/inconsistent
     # class-conditional fields are reported.
-    from cassiopeia.acceptance import validate_log_record
-
+    validator = LogRecordValidator()
     records = read_log(workdir / "log.jsonl")
     assert len(records) == 6
     for record in records:
-        assert validate_log_record(record, truth_available=True) == []
+        assert validator.validate(record, truth_available=True) == []
     flat = copy.deepcopy(records[0])
     curved = copy.deepcopy(records[2])
     creased = copy.deepcopy(records[5])
@@ -431,52 +428,52 @@ def test_acceptance_module_entry_records_sample_spot_check(tmp_path, run_cli):
 
     broken = copy.deepcopy(flat)
     del broken["processing_time_ms"]
-    assert any("processing_time_ms" in err for err in validate_log_record(broken))
+    assert any("processing_time_ms" in err for err in validator.validate(broken))
 
     broken = copy.deepcopy(curved)
     del broken["isometric_deviation"]
     assert any(
         "isometric_deviation" in err
-        for err in validate_log_record(broken, truth_available=True)
+        for err in validator.validate(broken, truth_available=True)
     )
 
     broken = copy.deepcopy(curved)
     broken["surface_model"] = None
     assert any(
-        "surface_model" in err for err in validate_log_record(broken)
+        "surface_model" in err for err in validator.validate(broken)
     )
 
     broken = copy.deepcopy(curved)
     broken["model_residuals"] = {"cylinder": 0.1}
     assert any(
-        "model_residuals" in err for err in validate_log_record(broken)
+        "model_residuals" in err for err in validator.validate(broken)
     )
 
     broken = copy.deepcopy(creased)
     broken["crease_line"] = None
-    assert any("crease_line" in err for err in validate_log_record(broken))
+    assert any("crease_line" in err for err in validator.validate(broken))
 
     broken = copy.deepcopy(creased)
     broken["surface_model"] = "general_developable"
     assert any(
-        "surface_model" in err for err in validate_log_record(broken)
+        "surface_model" in err for err in validator.validate(broken)
     )
 
     broken = copy.deepcopy(flat)
     broken["quality_score"] = 0.5
     assert any(
-        "quality_score" in err for err in validate_log_record(broken)
+        "quality_score" in err for err in validator.validate(broken)
     )
 
     broken = copy.deepcopy(flat)
     broken["flags"] = ["not_a_real_flag"]
-    assert any("flags" in err for err in validate_log_record(broken))
+    assert any("flags" in err for err in validator.validate(broken))
 
     broken = copy.deepcopy(flat)
     del broken["stages"]["photometric"]
     assert any(
         "photometric" in err
-        for err in validate_log_record(broken, photometric_enabled=True)
+        for err in validator.validate(broken, photometric_enabled=True)
     )
 
 

@@ -1,0 +1,16 @@
+"""Fixture: interface module imported by another fixture."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+
+
+class PageBackend(ABC):
+    """Interface implemented by concrete backends."""
+
+    @abstractmethod
+    def extract(self) -> int: ...
+
+
+class BackendFailure(Exception):
+    """Domain exception raised by backends."""

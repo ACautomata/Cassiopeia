@@ -10,8 +10,8 @@ import numpy as np
 import pymupdf
 import pytest
 
-from cassiopeia.config import DEFAULT_CONFIG, load_config
-from cassiopeia.synth.page import render_flat_page
+from cassiopeia.config import DEFAULT_CONFIG, ConfigLoader
+from cassiopeia.synth import FlatPageRenderer, SynthPageGenerator
 from pdf_helpers import (
     add_raster_page,
     add_vector_page,
@@ -144,11 +144,9 @@ def _image_xrefs(out_pdf, index=0):
 def test_every_page_log_has_color_type_and_passthrough_pages_skip_photometry(
     tmp_path, run_cli
 ):
-    from cassiopeia.synth.generator import generate_pages
-
     # A rectifiable flat page (boundary + sufficient text cues) that is
     # photometrically processed, unlike the vector/corrupt passthrough pages.
-    mono = generate_pages(
+    mono = SynthPageGenerator().generate(
         "similarity", 1, seed=9, width=W, height=H, content="text"
     )[0].image_rgb
 
@@ -206,7 +204,7 @@ def test_every_page_log_has_color_type_and_passthrough_pages_skip_photometry(
 def test_photometric_disabled_config_keeps_pixels_and_skips(tmp_path, run_cli):
     # Edge-to-edge page: geometry reports no page boundary and passes the raster
     # through, so any pixel change here would come from the photometric stage.
-    rgb = render_flat_page("color", W, H, seed=3)
+    rgb = FlatPageRenderer().render("color", W, H, seed=3)
     in_pdf = tmp_path / "in.pdf"
     save_pdf(in_pdf, lambda doc: add_raster_page(doc, rgb))
     cfg = tmp_path / "no_photo.toml"
@@ -229,7 +227,7 @@ def test_photometric_disabled_config_keeps_pixels_and_skips(tmp_path, run_cli):
 
 def test_default_toml_mirrors_default_config():
     default_toml = Path(__file__).resolve().parents[1] / "config" / "default.toml"
-    loaded = load_config(default_toml)
+    loaded = ConfigLoader.load(default_toml)
     assert loaded == DEFAULT_CONFIG
     assert "photometric" in loaded
     photometric = loaded["photometric"]

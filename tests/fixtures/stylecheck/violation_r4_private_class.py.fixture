@@ -1,0 +1,5 @@
+"""Fixture: a private class violates R4."""
+
+
+class _State:
+    pass
