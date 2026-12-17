@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 import numpy as np
 
@@ -14,24 +14,24 @@ class DataError(ValueError):
     """Raised when a data manifest, checksum or split violates Pyxis data rules."""
 
 
-class EntryKind(str, Enum):
+class EntryKind(StrEnum):
     PAIRED = "paired"
     UNPAIRED = "unpaired"
     PDF = "pdf"
 
 
-class LicenseStatus(str, Enum):
+class LicenseStatus(StrEnum):
     VERIFIED = "verified"
     UNCLEAR = "unclear"
     GATED = "gated"
 
 
-class Usage(str, Enum):
+class Usage(StrEnum):
     TRAIN = "train"
     RESEARCH_EVAL = "research_eval"
 
 
-class Split(str, Enum):
+class Split(StrEnum):
     TRAIN = "train"
     VAL = "val"
     TEST = "test"

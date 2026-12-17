@@ -126,6 +126,12 @@ def test_default_scan_uses_repository_root(tmp_path):
     assert "test_ok.py" not in result.stdout
 
 
+def test_default_scan_includes_all_source_packages(tmp_path):
+    bad = _install_fixture(tmp_path, "violation_r1_free_function.py.fixture", "src/pyxis/bad.py")
+    result = _run_stylecheck(cwd=tmp_path)
+    _assert_violation(result, bad, 4, "R1", cwd=tmp_path)
+
+
 def test_missing_path_is_checker_error(tmp_path):
     result = _run_stylecheck(tmp_path / "does_not_exist.py")
     assert result.returncode == 2

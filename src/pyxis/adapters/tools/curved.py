@@ -17,7 +17,7 @@ from pyxis.core.plan import GeometryOp
 from pyxis.core.tools import ToolOutcome
 
 
-class CurvedUnrollTool:
+class CurvedUnroller:
     """Curved-surface unrolling action with its own monotonicity contract.
 
     Applicable domain: pages with measurable curved-boundary evidence and a

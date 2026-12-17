@@ -44,7 +44,7 @@ class ToolOutcome:
         )
 
 
-class RestorationTool(Protocol):
+class RestorationActionHandler(Protocol):
     action: RestorationAction
 
     def apply(self, state: PageState) -> ToolOutcome: ...

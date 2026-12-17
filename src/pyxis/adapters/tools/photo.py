@@ -12,7 +12,7 @@ from pyxis.core.actions import ActionStatus, RestorationAction
 from pyxis.core.tools import ToolOutcome
 
 
-class PhotometricRestorationTool:
+class PhotometricRestorationActionHandler:
     """Photometric action: improves estimable photometric degradation only.
 
     Applicable domain: document pages with an estimable paper background. The

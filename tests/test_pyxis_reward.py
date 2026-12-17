@@ -138,7 +138,7 @@ def test_max_steps_is_only_a_termination_condition_not_a_reward_term():
 # ---------------------------------------------------------------------------
 
 
-class _DamageRenderer:
+class DamageRenderer:
     """Test renderer that turns test-only photometric ops into page damage."""
 
     def __init__(self, preview_size=PREVIEW_SIZE):
@@ -174,7 +174,7 @@ class _DamageRenderer:
         return self.base.preview(page)
 
 
-class _DamageTool:
+class DamageInjector:
     def __init__(self, kind):
         self.action = RestorationAction.PHOTO
         self.kind = kind
@@ -199,8 +199,8 @@ def _paired_env(page, reference, **kwargs):
     kwargs.setdefault("step_cost", 0.05)
     damage_kind = kwargs.pop("damage_kind", None)
     if damage_kind is not None:
-        kwargs.setdefault("renderer", _DamageRenderer())
-        kwargs.setdefault("tools", {RestorationAction.PHOTO: _DamageTool(damage_kind)})
+        kwargs.setdefault("renderer", DamageRenderer())
+        kwargs.setdefault("tools", {RestorationAction.PHOTO: DamageInjector(damage_kind)})
     return PyxisEnv(pages=[page], references=[reference], preview_size=PREVIEW_SIZE, **kwargs)
 
 
@@ -318,8 +318,8 @@ def test_unpaired_reward_does_not_reward_damage_or_meaningless_pixel_change(dama
         reward_mode="unpaired",
         step_cost=0.01,
         preview_size=PREVIEW_SIZE,
-        renderer=_DamageRenderer(),
-        tools={RestorationAction.PHOTO: _DamageTool(damage_kind)},
+        renderer=DamageRenderer(),
+        tools={RestorationAction.PHOTO: DamageInjector(damage_kind)},
     )
     env.reset()
     _, reward, terminated, truncated, info = env.step("photo")

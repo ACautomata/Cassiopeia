@@ -15,7 +15,7 @@ from pyxis.core.plan import GeometryOp
 from pyxis.core.tools import ToolOutcome
 
 
-class FlatRectificationTool:
+class FlatRectifier:
     """Planar rectification action with its own monotonicity contract.
 
     Applicable domain: pages with a detectable, straight-sided page-boundary

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from typing import Mapping
 
 import numpy as np
@@ -14,10 +14,10 @@ from pyxis.core.page import PageState
 from pyxis.core.plan import RestorationPlan
 from pyxis.core.render import PageRenderer
 from pyxis.core.reward import RewardBreakdown, TerminalReward
-from pyxis.core.tools import RestorationTool, ToolReport
+from pyxis.core.tools import RestorationActionHandler, ToolReport
 
 
-class SessionMode(str, Enum):
+class SessionMode(StrEnum):
     """Execution mode: training keeps nop as a non-terminal step; inference ends."""
 
     TRAIN = "train"
@@ -47,7 +47,7 @@ class RestorationSession:
         *,
         renderer: PageRenderer,
         reward: TerminalReward,
-        tools: Mapping[RestorationAction, RestorationTool] | None = None,
+        tools: Mapping[RestorationAction, RestorationActionHandler] | None = None,
         max_steps: int = 5,
         mode: str = SessionMode.TRAIN.value,
     ):
@@ -66,7 +66,7 @@ class RestorationSession:
         self.reward = reward
         self._reference: np.ndarray | None = None
 
-    def _tool_for(self, action: RestorationAction) -> RestorationTool:
+    def _tool_for(self, action: RestorationAction) -> RestorationActionHandler:
         tool = self.tools.get(action)
         if tool is None:
             raise ValueError(f"no restoration tool registered for action {action.label!r}")

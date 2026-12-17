@@ -18,10 +18,10 @@ from pyxis.adapters.degradation import (
 )
 from pyxis.adapters.render import Cv2PageRenderer
 from pyxis.adapters.reward import PairedPageErrorMetric, UnpairedDegradationEstimator
-from pyxis.adapters.tools.crease import CreaseRectificationTool
-from pyxis.adapters.tools.curved import CurvedUnrollTool
-from pyxis.adapters.tools.flat import FlatRectificationTool
-from pyxis.adapters.tools.photo import PhotometricRestorationTool
+from pyxis.adapters.tools.crease import CreaseRectifier
+from pyxis.adapters.tools.curved import CurvedUnroller
+from pyxis.adapters.tools.flat import FlatRectifier
+from pyxis.adapters.tools.photo import PhotometricRestorationActionHandler
 from pyxis.core.actions import NUM_ACTIONS, RestorationAction
 from pyxis.core.data import Split
 from pyxis.core.page import PageState
@@ -145,10 +145,10 @@ class PyxisEnv:
         target = RestorationTarget()
         photometric_estimator = PhotometricDegradationEstimator()
         default_tools = {
-            RestorationAction.FLAT: FlatRectificationTool(renderer, target),
-            RestorationAction.CURVED: CurvedUnrollTool(renderer, target),
-            RestorationAction.CREASE: CreaseRectificationTool(renderer, target),
-            RestorationAction.PHOTO: PhotometricRestorationTool(
+            RestorationAction.FLAT: FlatRectifier(renderer, target),
+            RestorationAction.CURVED: CurvedUnroller(renderer, target),
+            RestorationAction.CREASE: CreaseRectifier(renderer, target),
+            RestorationAction.PHOTO: PhotometricRestorationActionHandler(
                 renderer, photometric_estimator, target
             ),
         }

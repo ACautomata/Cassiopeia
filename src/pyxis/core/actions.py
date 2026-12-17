@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from enum import Enum, IntEnum
+from enum import IntEnum, StrEnum
 
 
 class RestorationAction(IntEnum):
@@ -42,7 +42,7 @@ ACTION_LABELS = tuple(_ACTION_LABELS[action] for action in RestorationAction)
 NUM_ACTIONS = len(ACTION_LABELS)
 
 
-class ActionStatus(str, Enum):
+class ActionStatus(StrEnum):
     """Outcome of applying one restoration action to a page state."""
 
     IMPROVED = "improved"

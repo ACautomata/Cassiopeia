@@ -26,7 +26,7 @@ from pyxis.core.plan import GeometryOp
 from pyxis.core.tools import ToolOutcome
 
 
-class CreaseRectificationTool:
+class CreaseRectifier:
     """Crease handling action with its own monotonicity contract.
 
     Applicable domain: pages with dual-evidence crease detection (in-page ridge

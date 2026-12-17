@@ -60,19 +60,23 @@ class RepositoryScanner:
         repository_roots = self._roots_for_repository(path)
         if repository_roots:
             return repository_roots
-        if path.name == "src" and (path / "cassiopeia").is_dir():
-            return [path / "cassiopeia"]
+        if path.name == "src" and path.is_dir():
+            packages = self._source_packages(path)
+            if packages:
+                return packages
         return [path]
 
     def _roots_for_repository(self, directory: Path) -> list[Path]:
-        roots: list[Path] = []
-        package = directory / "src" / "cassiopeia"
+        roots = self._source_packages(directory / "src")
         tests = directory / "tests"
-        if package.is_dir():
-            roots.append(package)
         if tests.is_dir():
             roots.append(tests)
         return roots
+
+    def _source_packages(self, src_dir: Path) -> list[Path]:
+        if not src_dir.is_dir():
+            return []
+        return [child for child in sorted(src_dir.iterdir()) if child.is_dir()]
 
     def _walk(self, directory: Path) -> list[Path]:
         found: list[Path] = []

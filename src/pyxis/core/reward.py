@@ -8,7 +8,7 @@ single trajectory never mixes the two.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from typing import Mapping, Protocol
 
 import numpy as np
@@ -18,7 +18,7 @@ from pyxis.core.degradation import RemainingDegradation
 from pyxis.core.plan import RestorationPlan
 
 
-class RewardMode(str, Enum):
+class RewardMode(StrEnum):
     """Terminal reward mode selected per trajectory."""
 
     PAIRED = "paired"
