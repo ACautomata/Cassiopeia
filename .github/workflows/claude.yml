@@ -17,7 +17,6 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-      id-token: write
       actions: read
     env:
       # 智谱 Anthropic 兼容端点
@@ -36,6 +35,7 @@ jobs:
       - name: Run Claude Code
         uses: ACautomata/claude-code-action@v1
         with:
+          github_token: ${{ github.token }}
           # 智谱端点使用 ANTHROPIC_AUTH_TOKEN 认证；anthropic_api_key 仅用于通过 action 的必填校验
           anthropic_api_key: ${{ secrets.ZHIPU_API_KEY }}
           settings: |
