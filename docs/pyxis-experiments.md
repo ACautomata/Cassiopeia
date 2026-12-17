@@ -17,10 +17,10 @@ Pyxis 的实验日志、checkpoint、样本与报告一律不进入 git。`prepa
 
 ```bash
 python -m pyxis experiment \
-  --paired-manifest /data/paired/manifest.json --paired-prepared /runs/prepared/paired \
-  --unpaired-manifest /data/unpaired/manifest.json --unpaired-prepared /runs/prepared/unpaired \
-  --consistency-manifest /data/frozen/manifest.json --consistency-prepared /runs/prepared/frozen \
-  --output /runs/pyxis-smoke --seed 0 --iterations 1 --max-steps 5 \
+  --paired-manifest <data>/paired/manifest.json --paired-prepared <runs>/prepared/paired \
+  --unpaired-manifest <data>/unpaired/manifest.json --unpaired-prepared <runs>/prepared/unpaired \
+  --consistency-manifest <data>/frozen/manifest.json --consistency-prepared <runs>/prepared/frozen \
+  --output <runs>/pyxis-smoke --seed 0 --iterations 1 --max-steps 5 \
   --preview-size 64 --hidden-dim 64 --smoke
 ```
 
@@ -45,16 +45,29 @@ python -m pyxis experiment \
 
 ```bash
 python -m pyxis package \
-  --runs /runs/pyxis-smoke \
-  --output /runs/releases/pyxis-smoke-<commit>.tar.gz
+  --runs <runs>/pyxis-smoke \
+  --output <runs>/releases/pyxis-smoke-<commit>.tar.gz
 ```
 
 发布时使用 GitHub Release 上传该归档（不提交到仓库）：
 
 ```bash
-gh release create pyxis-smoke-<commit> /runs/releases/pyxis-smoke-<commit>.tar.gz \
+gh release create pyxis-smoke-<commit> <runs>/releases/pyxis-smoke-<commit>.tar.gz \
   --title "Pyxis smoke run <commit>" \
   --notes "Paired/unpaired smoke run records; checkpoints and samples remain on persistent storage."
 ```
 
 `smoke` 运行只验证接口与训练闭环可运行，不承诺收敛或优于基线/现有 Cassiopeia pipeline。
+
+## 验证集选择、研究评估与统计口径
+
+`train` 默认每个 iteration 通过推理评测报告选择 `checkpoint_best.pt`；有 val 划分时
+记录 `validation_reward`，没有 val 时明确报告 `train_batch_no_val_split` 回退。续训会
+截断 checkpoint iteration 之后的 JSONL 记录，避免日志包含已回滚的迭代。
+
+`evaluate` 与 `consistency` 仅在显式传入 `--allow-research-eval` 时加载本地研究评估
+条目；训练仍只允许 train usage。一致性统计不将最终页与原页完全相同的候选计入秩相关，
+同时报告总体及 mean per-page Spearman，二者都必须达到判定阈值。
+
+固定训练长度下，每步固定步骤成本之和对所有等长轨迹都是同一常数偏移，因此训练本身
+不会仅靠它形成短序列偏好；推理时的 `nop` 终止让序列长度在最终回报中实际变化。

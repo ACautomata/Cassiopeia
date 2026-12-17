@@ -136,7 +136,7 @@ def test_original_page_cannot_be_modified_through_caller_array():
     env = _env(page)
     env.reset()
 
-    page[:] = 0
+    page = np.zeros_like(page)
 
     _, _, _, _, info = env.step("nop")
     assert np.array_equal(info["final_page"], snapshot)

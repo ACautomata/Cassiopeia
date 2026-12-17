@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import math
 
+from cassiopeia.geom.crease import CreaseEvidenceDetector
 from cassiopeia.geom.models import (
     SurfaceModelEvaluator,
     SurfaceModelSelector,
     SurfaceModelSettings,
 )
 from cassiopeia.geom.unroll import BoundaryCurveExtractor
+from pyxis.adapters.cues import CueExtractor
 from pyxis.adapters.tools.contract import ToolContract
 from pyxis.adapters.unroll import UnrollOpBuilder, UnrollSampling
 from pyxis.core.actions import ActionStatus, RestorationAction
@@ -54,6 +56,7 @@ class CurvedUnroller:
         self.curved_evidence_threshold = float(curved_evidence_threshold)
         self.max_fit_residual = float(max_fit_residual)
         self._op_builder = UnrollOpBuilder()
+        self._cue_extractor = CueExtractor(config)
 
     def apply(self, state) -> ToolOutcome:
         current_page = self.renderer.render(state.original, state.plan)
@@ -79,6 +82,8 @@ class CurvedUnroller:
                     "already_unrolled",
                     before,
                     before,
+                    current_page=current_page,
+                    candidate_page=current_page,
                 )
             return ToolOutcome.of(
                 state.plan,
@@ -86,6 +91,8 @@ class CurvedUnroller:
                 "unroll_not_composable",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
         if curves is None:
@@ -95,6 +102,8 @@ class CurvedUnroller:
                 "no_curved_boundary",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         if evidence <= self.curved_evidence_threshold:
             return ToolOutcome.of(
@@ -103,10 +112,25 @@ class CurvedUnroller:
                 "page_not_curved",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
+        cues = self._cue_extractor.extract(current_page)
+        if CreaseEvidenceDetector(self.config).detect(current_page, cues)[
+            "crease_detected"
+        ]:
+            return ToolOutcome.of(
+                state.plan,
+                ActionStatus.NOT_APPLICABLE,
+                "crease_evidence_requires_crease",
+                before,
+                before,
+                current_page=current_page,
+                candidate_page=current_page,
+            )
         evaluation = SurfaceModelEvaluator(self.config).evaluate(
-            current_page, curves=curves
+            current_page, cues=cues, curves=curves
         )
         selection = SurfaceModelSelector(self.config).choose(evaluation)
         if selection.model_name is None:
@@ -116,6 +140,8 @@ class CurvedUnroller:
                 f"no_surface_model:{selection.reason}",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         residual = float(selection.residuals.get(selection.model_name, math.inf))
         if not math.isfinite(residual) or residual > self.max_fit_residual:
@@ -125,6 +151,8 @@ class CurvedUnroller:
                 f"model_fit_unreliable:{selection.model_name}:{residual:.4f}",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
         model = evaluation.models().get(selection.model_name)
@@ -135,6 +163,8 @@ class CurvedUnroller:
                 "no_surface_model:missing",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         height, width = current_page.shape[:2]
         inset = float(
@@ -151,6 +181,8 @@ class CurvedUnroller:
                 "unrepresentable_update",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         if not UnrollSampling.params_valid(op):
             return ToolOutcome.of(
@@ -159,6 +191,8 @@ class CurvedUnroller:
                 "unrepresentable_update",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
         candidate_plan = state.plan.append(op)
@@ -173,6 +207,8 @@ class CurvedUnroller:
                 f"curved_unrolled:{selection.model_name}",
                 before,
                 after,
+                current_page=current_page,
+                candidate_page=candidate_page,
             )
         return ToolOutcome.of(
             state.plan,
@@ -180,4 +216,6 @@ class CurvedUnroller:
             decision_reason,
             before,
             before,
+            current_page=current_page,
+            candidate_page=current_page,
         )

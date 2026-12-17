@@ -85,6 +85,8 @@ class CreaseRectifier:
                     "already_rectified",
                     before,
                     before,
+                    current_page=current_page,
+                    candidate_page=current_page,
                 )
             return ToolOutcome.of(
                 state.plan,
@@ -92,6 +94,8 @@ class CreaseRectifier:
                 "crease_not_composable",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
         if not detected:
@@ -120,6 +124,8 @@ class CreaseRectifier:
                 "no_page_boundary",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
         ridge = evidence.get("ridge_line")
@@ -130,6 +136,8 @@ class CreaseRectifier:
                 "no_crease_ridge",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         crease_x = float(ridge.get("x_at_mid", ridge.get("point", [math.nan])[0]))
         if not math.isfinite(crease_x):
@@ -139,6 +147,8 @@ class CreaseRectifier:
                 "invalid_crease_line",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         x0_page = float(curves.x_left)
         x1_page = float(curves.x_right)
@@ -149,6 +159,8 @@ class CreaseRectifier:
                 "crease_outside_page",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         ccfg = CreaseSettings.from_config(self.config)
         left_frac = (crease_x - x0_page) / max(x1_page - x0_page, 1e-9)
@@ -161,6 +173,8 @@ class CreaseRectifier:
                 "crease_block_too_small",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
         height, width = current_page.shape[:2]
@@ -179,6 +193,8 @@ class CreaseRectifier:
                 "crease_model_unavailable",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         if not math.isfinite(residual) or residual > self.max_fit_residual:
             return ToolOutcome.of(
@@ -187,6 +203,8 @@ class CreaseRectifier:
                 f"model_fit_unreliable:general_developable:{residual:.4f}",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         u_split = CreaseBlockRectifier(self.config).split_u(model, crease_x)
         if u_split is None:
@@ -196,6 +214,8 @@ class CreaseRectifier:
                 "crease_split_unavailable",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         width_out = int(model.width_out)
         height_out = int(model.height_out)
@@ -209,6 +229,8 @@ class CreaseRectifier:
                 "crease_split_too_narrow",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
         inset = float(
@@ -225,6 +247,8 @@ class CreaseRectifier:
                 "unrepresentable_update",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
         if not CreaseSampling.params_valid(op):
             return ToolOutcome.of(
@@ -233,6 +257,8 @@ class CreaseRectifier:
                 "unrepresentable_update",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
         candidate_plan = state.plan.append(op)
@@ -247,6 +273,8 @@ class CreaseRectifier:
                 "crease_rectified:blocks=2",
                 before,
                 after,
+                current_page=current_page,
+                candidate_page=candidate_page,
             )
         return ToolOutcome.of(
             state.plan,
@@ -254,4 +282,6 @@ class CreaseRectifier:
             decision_reason,
             before,
             before,
+            current_page=current_page,
+            candidate_page=current_page,
         )

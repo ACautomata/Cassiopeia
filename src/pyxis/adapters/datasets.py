@@ -273,35 +273,16 @@ class FrozenTestSet:
         }
 
 
-class DatasetPreparer:
-    """Validate a manifest + checksums and write deterministic split artifacts."""
+class PreparedEntryPolicy:
+    """Re-apply source and synthetic isolation rules when loading prepared data."""
 
     def __init__(self):
-        self.parser = ManifestParser()
-        self.verifier = ManifestVerifier()
-        self.output_guard = GitOutputGuard()
-        self.frozen = FrozenTestSet()
+        self.sources = SourcePolicyValidator()
         self.split_planner = GroupSplitPlanner()
-        self.summary = EntrySummary()
-        self.writer = AtomicFileWriter()
-        self.source_policy = SourcePolicyValidator()
 
-    def prepare(self, manifest_path, output_dir) -> dict:
-        entries, base_dir = self.parser.load(manifest_path)
+    def validate(self, entries, group_splits) -> None:
         for entry in entries:
-            self.source_policy.validate_entry(entry)
-            self.verifier.verify_entry_files(entry, base_dir)
-        output = Path(output_dir)
-        self.output_guard.ensure_outside_git(output)
-
-        freeze_path = output / "frozen_test.json"
-        existing_frozen = self.frozen.read(freeze_path)
-        frozen_groups = (
-            {item["group"] for item in existing_frozen["entries"]}
-            if existing_frozen is not None
-            else set()
-        )
-        group_splits = self.split_planner.assign(entries, frozen_groups)
+            self.sources.validate_entry(entry)
         group_synthetic: dict[str, set[bool]] = {}
         for entry in entries:
             if entry.usage is Usage.TRAIN and not entry.is_pending_confirmation:
@@ -320,9 +301,41 @@ class DatasetPreparer:
                 and group_splits[entry.group] is Split.TEST
             ):
                 raise DataError(
-                    f"entry {entry.id!r}: synthetic entries cannot enter the test split; "
-                    "use train or val (synthetic data is not a real test result)"
+                    f"entry {entry.id!r}: synthetic entries cannot enter the test split"
                 )
+
+
+class DatasetPreparer:
+    """Validate a manifest + checksums and write deterministic split artifacts."""
+
+    def __init__(self):
+        self.parser = ManifestParser()
+        self.verifier = ManifestVerifier()
+        self.output_guard = GitOutputGuard()
+        self.frozen = FrozenTestSet()
+        self.split_planner = GroupSplitPlanner()
+        self.summary = EntrySummary()
+        self.writer = AtomicFileWriter()
+        self.source_policy = SourcePolicyValidator()
+        self.entry_policy = PreparedEntryPolicy()
+
+    def prepare(self, manifest_path, output_dir) -> dict:
+        entries, base_dir = self.parser.load(manifest_path)
+        for entry in entries:
+            self.source_policy.validate_entry(entry)
+            self.verifier.verify_entry_files(entry, base_dir)
+        output = Path(output_dir)
+        self.output_guard.ensure_outside_git(output)
+
+        freeze_path = output / "frozen_test.json"
+        existing_frozen = self.frozen.read(freeze_path)
+        frozen_groups = (
+            {item["group"] for item in existing_frozen["entries"]}
+            if existing_frozen is not None
+            else set()
+        )
+        group_splits = self.split_planner.assign(entries, frozen_groups)
+        self.entry_policy.validate(entries, group_splits)
         splits: dict[str, list[dict]] = {split.value: [] for split in Split}
         research_eval: list[dict] = []
         pending: list[dict] = []
@@ -483,10 +496,23 @@ class PreparedSampleLoader:
         self.frozen = FrozenTestSet()
         self.split_planner = GroupSplitPlanner()
         self.builder = SampleBuilder()
+        self.source_policy = SourcePolicyValidator()
+        self.entry_policy = PreparedEntryPolicy()
 
-    def load(self, manifest_path, output_dir, split) -> list:
+    def load(
+        self, manifest_path, output_dir, split, *, allow_research_eval=False
+    ) -> list:
         requested = Split(split)
+        if allow_research_eval and requested is not Split.TEST:
+            raise DataError("research_eval entries are evaluation-only; use split='test'")
         entries, base_dir = self.parser.load(manifest_path)
+        if not allow_research_eval and any(
+            entry.usage is Usage.RESEARCH_EVAL for entry in entries
+        ):
+            raise DataError(
+                "manifest contains research_eval entries; pass --allow-research-eval "
+                "for local evaluation only (never for training)"
+            )
         for entry in entries:
             self.verifier.verify_entry_files(entry, base_dir)
         output = Path(output_dir)
@@ -498,6 +524,7 @@ class PreparedSampleLoader:
             )
         frozen_groups = {item["group"] for item in existing_frozen["entries"]}
         group_splits = self.split_planner.assign(entries, frozen_groups)
+        self.entry_policy.validate(entries, group_splits)
         paired_test_entries = [
             entry
             for entry in entries
@@ -514,6 +541,13 @@ class PreparedSampleLoader:
             )
         samples = []
         for entry in sorted(entries, key=lambda item: item.id):
+            if entry.usage is Usage.RESEARCH_EVAL:
+                if not allow_research_eval:
+                    continue
+                samples.extend(
+                    self.builder.samples_for_entry(entry, base_dir, Split.TEST)
+                )
+                continue
             if entry.usage is not Usage.TRAIN or entry.is_pending_confirmation:
                 continue
             if group_splits[entry.group] is not requested:

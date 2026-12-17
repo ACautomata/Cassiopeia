@@ -47,14 +47,15 @@ class EvaluationMarkdownRenderer:
                     "",
                     "### Terminal reward components (mean)",
                     "",
-                    "| component | mean | min | max |",
-                    "| --- | --- | --- | --- |",
+                    "| component | mean | min | max | direction |",
+                    "| --- | --- | --- | --- | --- |",
                 ]
             )
             for name, stats in policy["reward_components"].items():
                 lines.append(
                     f"| {name} | {fmt(stats['mean'])} | "
-                    f"{fmt(stats['min'])} | {fmt(stats['max'])} |"
+                    f"{fmt(stats['min'])} | {fmt(stats['max'])} | "
+                    f"{report['component_directions'].get(name, report['component_directions']['default'])} |"
                 )
             lines.extend(
                 [

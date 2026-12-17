@@ -41,24 +41,16 @@ class ContentPreservation:
         return np.clip(gray / np.maximum(field, 1.0), 0.0, 1.5)
 
     def _region_mask(self, rgb: np.ndarray) -> np.ndarray:
-        mask = PageRegionMask.of(rgb)
-        if mask.mean() > 0.98:
-            gray = self._gray(rgb)
-            corners = np.concatenate(
-                [
-                    gray[:4, :4].ravel(),
-                    gray[:4, -4:].ravel(),
-                    gray[-4:, :4].ravel(),
-                    gray[-4:, -4:].ravel(),
-                ]
+        gray = self._gray(rgb)
+        corners = np.concatenate(
+            (
+                gray[:4, :4].ravel(), gray[:4, -4:].ravel(),
+                gray[-4:, :4].ravel(), gray[-4:, -4:].ravel(),
             )
-            if corners.mean() < 110.0 and corners.std() < 25.0:
-                background = rgb[:4, :4].reshape(-1, 3).mean(axis=0)
-                diff = np.max(np.abs(rgb.astype(np.float32) - background), axis=2)
-                candidate = diff > 30.0
-                if candidate.mean() > 0.1:
-                    mask = candidate
-        return mask
+        )
+        if float(corners.mean()) < 110.0 and float(corners.std()) < 25.0:
+            return PageRegionMask.of(rgb)
+        return np.ones(gray.shape, dtype=bool)
 
     def _statistics(self, rgb: np.ndarray) -> tuple[float, float, np.ndarray]:
         mask = self._region_mask(rgb)
@@ -95,6 +87,12 @@ class ContentPreservation:
 
     def penalty(self, original: np.ndarray, page: np.ndarray) -> float:
         original_rgb = np.asarray(original)[:, :, :3]
+        return self.penalty_with_statistics(
+            original_rgb, page, self._statistics(original_rgb)
+        )
+
+    def penalty_with_statistics(self, original, page, original_statistics) -> float:
+        original_rgb = np.asarray(original)[:, :, :3]
         page_rgb = np.asarray(page)[:, :, :3]
         canvas = self._canvas_penalty(original_rgb.shape, page_rgb.shape)
         if page_rgb.shape[:2] != original_rgb.shape[:2]:
@@ -103,7 +101,7 @@ class ContentPreservation:
                 (original_rgb.shape[1], original_rgb.shape[0]),
                 interpolation=cv2.INTER_AREA,
             )
-        ink_o, edge_o, color_o = self._statistics(original_rgb)
+        ink_o, edge_o, color_o = original_statistics
         ink_f, edge_f, color_f = self._statistics(page_rgb)
         eps = 1e-6
         ink_loss = max(0.0, ink_o - ink_f - 0.2 * ink_o) / (ink_o + eps)
@@ -126,3 +124,24 @@ class ContentPreservation:
             + 0.5 * color_shift
             + canvas
         )
+
+
+class CachedContentPreservation:
+    """Session-scoped original statistics behind the content-measure interface."""
+
+    def __init__(self):
+        self._original = None
+        self._statistics = None
+        self._measure = ContentPreservation()
+
+    def penalty(self, original: np.ndarray, page: np.ndarray) -> float:
+        if self._original is None or not np.array_equal(self._original, original):
+            self._original = np.array(original, copy=True)
+            self._statistics = self._measure._statistics(self._original)
+        return self._measure.penalty_with_statistics(
+            self._original, page, self._statistics
+        )
+
+    def reset(self) -> None:
+        self._original = None
+        self._statistics = None

@@ -493,6 +493,33 @@ def test_greedy_actions_do_not_depend_on_clean_reference_pages(
 # ---------------------------------------------------------------------------
 
 
+def test_evaluate_research_eval_requires_explicit_opt_in(prepared_paired, tmp_path):
+    source_manifest, _prepared = prepared_paired
+    root = tmp_path / "research_data"
+    shutil.copytree(Path(source_manifest).parent, root)
+    manifest = root / "manifest.json"
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    for entry in payload["entries"]:
+        entry["license_status"] = "unclear"
+        entry["usage"] = "research_eval"
+    manifest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    prepared = tmp_path / "research_prepared"
+    prep = run_pyxis("prepare", "--manifest", manifest, "--output", prepared)
+    assert prep.returncode == 0, prep.stderr
+
+    rejected = run_pyxis(
+        *evaluate_args(manifest, prepared, tmp_path / "rejected", split="test")
+    )
+    assert rejected.returncode != 0
+    assert "allow-research-eval" in rejected.stderr
+    accepted = run_pyxis(
+        *evaluate_args(manifest, prepared, tmp_path / "accepted", split="test"),
+        "--allow-research-eval",
+    )
+    assert accepted.returncode == 0, accepted.stderr
+    assert load_report(tmp_path / "accepted")["config"]["allow_research_eval"] is True
+
+
 def test_evaluate_missing_manifest_returns_nonzero(tmp_path):
     output = tmp_path / "missing_manifest_out"
     result = run_pyxis(

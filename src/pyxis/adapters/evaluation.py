@@ -274,6 +274,7 @@ class DatasetEvaluator:
         seed: int = 0,
         preview_size: int = 64,
         output,
+        allow_research_eval: bool = False,
     ) -> dict:
         if policy not in POLICY_CHOICES:
             raise DataError(
@@ -304,7 +305,12 @@ class DatasetEvaluator:
         output_path = Path(output)
         self.output_guard.ensure_outside_git(output_path)
 
-        samples = self.loader.load(manifest, prepared, split_value)
+        samples = self.loader.load(
+            manifest,
+            prepared,
+            split_value,
+            allow_research_eval=allow_research_eval,
+        )
         if not samples:
             raise DataError(
                 f"split {split_value.value!r} has no samples in {prepared}; "
@@ -316,6 +322,17 @@ class DatasetEvaluator:
             loaded = self.checkpoint_loader.load(checkpoint)
             active_policy = loaded.policy
             checkpoint_format = loaded.format
+            training_config = getattr(
+                active_policy, "checkpoint_training_config", {}
+            )
+            if training_config.get("max_steps") is not None and int(
+                training_config["max_steps"]
+            ) != int(max_steps):
+                raise DataError(
+                    "checkpoint max_steps "
+                    f"({training_config['max_steps']}) differs from --max-steps "
+                    f"({max_steps}); use the training value"
+                )
         else:
             try:
                 active_policy = self.policy_factory.create(policy, seed=seed)
@@ -367,6 +384,7 @@ class DatasetEvaluator:
                 "manifest": str(manifest),
                 "prepared": str(prepared),
                 "split": split_value.value,
+                "allow_research_eval": bool(allow_research_eval),
                 "policy": policy,
                 "reward_mode": reward_mode,
                 "max_steps": int(max_steps),
@@ -377,6 +395,11 @@ class DatasetEvaluator:
                 "checkpoint_format": checkpoint_format,
             },
             "policies": [summary],
+            "component_directions": {
+                "content_penalty": "higher_is_worse_penalty",
+                "default": "higher_is_better_gain",
+                "step_cost": "higher_is_worse_cost",
+            },
             "metric_roles": {
                 "paired": "ground_truth",
                 "unpaired": "proxy",

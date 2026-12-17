@@ -61,7 +61,15 @@ class FlatRectifier:
             else:
                 status = ActionStatus.NOT_APPLICABLE
                 reason = f"no_page_boundary:{boundary.reason}"
-            return ToolOutcome.of(state.plan, status, reason, before, before)
+            return ToolOutcome.of(
+                state.plan,
+                status,
+                reason,
+                before,
+                before,
+                current_page=current_page,
+                candidate_page=current_page,
+            )
 
         if boundary.residual is not None and boundary.residual > self.max_boundary_residual:
             return ToolOutcome.of(
@@ -70,6 +78,8 @@ class FlatRectifier:
                 f"boundary_not_planar:residual={boundary.residual:.4f}",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
         height, width = current_page.shape[:2]
@@ -87,6 +97,8 @@ class FlatRectifier:
                 "already_rectified",
                 before,
                 before,
+                current_page=current_page,
+                candidate_page=current_page,
             )
 
         # Same array-coordinate convention as cassiopeia.geom.homography.rectify_flat.
@@ -105,6 +117,8 @@ class FlatRectifier:
                 "planar_rectified",
                 before,
                 after,
+                current_page=current_page,
+                candidate_page=candidate_page,
             )
         return ToolOutcome.of(
             state.plan,
@@ -112,4 +126,6 @@ class FlatRectifier:
             decision_reason,
             before,
             before,
+            current_page=current_page,
+            candidate_page=current_page,
         )

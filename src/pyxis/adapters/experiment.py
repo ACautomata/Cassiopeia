@@ -19,6 +19,7 @@ from pyxis.adapters.consistency import (
 from pyxis.adapters.datasets import GitOutputGuard
 from pyxis.adapters.evaluation import DatasetEvaluator
 from pyxis.adapters.storage import AtomicFileWriter, FileChecksum
+from pyxis.core.data import DataError, Split
 from pyxis.train.config import TrainConfig
 from pyxis.train.runner import (
     SMOKE_DISCLAIMER,
@@ -159,6 +160,11 @@ class DualModeExperimentRunner:
         min_spearman: float = DEFAULT_MIN_SPEARMAN,
         smoke: bool = False,
     ) -> dict:
+        try:
+            evaluation_split = Split(eval_split)
+            frozen_split = Split(consistency_split)
+        except ValueError as exc:
+            raise DataError(str(exc)) from exc
         if isinstance(policies, str):
             policy_names = tuple(
                 item.strip() for item in policies.split(",") if item.strip()
@@ -200,7 +206,7 @@ class DualModeExperimentRunner:
             self.evaluator.evaluate(
                 manifest=manifest,
                 prepared=prepared,
-                split=eval_split,
+                split=evaluation_split.value,
                 policy="checkpoint",
                 checkpoint=train_output / "checkpoint_latest.pt",
                 reward_mode=mode,
@@ -236,7 +242,7 @@ class DualModeExperimentRunner:
         consistency_report = self.validator.run(
             manifest=consistency_manifest,
             prepared=consistency_prepared,
-            split=consistency_split,
+            split=frozen_split.value,
             policies=policy_names,
             checkpoints=checkpoints_for_consistency,
             max_steps=int(max_steps),

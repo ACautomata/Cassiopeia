@@ -49,7 +49,8 @@ class RolloutCollector:
         if hasattr(policy, "eval"):
             policy.eval()
         for page_index in page_indices:
-            obs, info = env.reset(page_index=int(page_index))
+            obs, reset_info = env.reset(page_index=int(page_index))
+            info = reset_info
             ep_obs: list[dict] = []
             ep_actions: list[int] = []
             ep_log_probs: list[float] = []
@@ -125,7 +126,9 @@ class RolloutCollector:
                 {
                     "iteration": int(iteration),
                     "page_index": int(page_index),
-                    "sample_id": info.get("sample_id"),
+                    "sample_id": reset_info.get("sample_id"),
+                    "sample_group": reset_info.get("sample_group"),
+                    "sample_split": reset_info.get("sample_split"),
                     "actions": [ACTION_LABELS[action] for action in ep_actions],
                     "action_statuses": statuses,
                     "tool_reports": tool_reports,

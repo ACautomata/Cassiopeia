@@ -128,6 +128,7 @@ class CandidateScorer:
             "unpaired_quality_gain": float(unpaired.quality_gain),
             "paired_total": float(paired.total),
             "unpaired_total": float(unpaired.total),
+            "unchanged_from_original": bool(np.array_equal(original, final_page)),
         }
 
 
@@ -142,8 +143,16 @@ class PageConsistencyAnalyzer:
         return best
 
     def analyze(self, sample, candidates: list[dict]) -> tuple[dict, list[dict], dict]:
-        paired = [item["paired_quality_gain"] for item in candidates]
-        unpaired = [item["unpaired_quality_gain"] for item in candidates]
+        paired = [
+            item["paired_quality_gain"]
+            for item in candidates
+            if not item["unchanged_from_original"]
+        ]
+        unpaired = [
+            item["unpaired_quality_gain"]
+            for item in candidates
+            if not item["unchanged_from_original"]
+        ]
         top_paired = self.top_candidate(candidates, "paired_quality_gain")
         top_unpaired = self.top_candidate(candidates, "unpaired_quality_gain")
 
@@ -174,10 +183,13 @@ class PageConsistencyAnalyzer:
                 )
 
         inversions: list[dict] = []
-        for i in range(len(candidates)):
-            for j in range(i + 1, len(candidates)):
-                a = candidates[i]
-                b = candidates[j]
+        ranked = [
+            item for item in candidates if not item["unchanged_from_original"]
+        ]
+        for i in range(len(ranked)):
+            for j in range(i + 1, len(ranked)):
+                a = ranked[i]
+                b = ranked[j]
                 dp = a["paired_quality_gain"] - b["paired_quality_gain"]
                 du = a["unpaired_quality_gain"] - b["unpaired_quality_gain"]
                 if (dp > 1e-9 and du < -1e-9) or (dp < -1e-9 and du > 1e-9):
@@ -244,6 +256,7 @@ class PageConsistencyAnalyzer:
             "top1_disagreement": top1_failure is not None,
         }
         failures = list(direction_failures)
+        failures.extend(inversions)
         if top1_failure is not None:
             failures.append(top1_failure)
         return page, failures, stats
@@ -254,7 +267,12 @@ class GroupConsistencySummarizer:
 
     def summarize(self, group: str, pages: list[dict], failures: list[dict]) -> dict:
         rank = RankCorrelation()
-        observations = [item for page in pages for item in page["candidates"]]
+        observations = [
+            item
+            for page in pages
+            for item in page["candidates"]
+            if not item["unchanged_from_original"]
+        ]
         paired = [item["paired_quality_gain"] for item in observations]
         unpaired = [item["unpaired_quality_gain"] for item in observations]
         group_failures = [f for f in failures if f.get("group") == group]
@@ -262,7 +280,13 @@ class GroupConsistencySummarizer:
             "group": group,
             "num_pages": len(pages),
             "num_candidates": len(pages[0]["candidates"]) if pages else 0,
-            "num_observations": len(observations),
+            "num_observations": sum(len(page["candidates"]) for page in pages),
+            "num_ranked_observations": len(observations),
+            "excluded_unchanged_candidates": sum(
+                item["unchanged_from_original"]
+                for page in pages
+                for item in page["candidates"]
+            ),
             "spearman_rank_correlation": rank.spearman(paired, unpaired),
             "kendall_tau": rank.kendall(paired, unpaired),
             "mean_abs_difference": (
@@ -332,6 +356,7 @@ class ConsistencyValidator:
         seed: int = 0,
         min_spearman: float = DEFAULT_MIN_SPEARMAN,
         output,
+        allow_research_eval: bool = False,
     ) -> dict:
         try:
             split_value = Split(split)
@@ -361,19 +386,27 @@ class ConsistencyValidator:
         output_path = Path(output)
         self.output_guard.ensure_outside_git(output_path)
 
-        samples = self.loader.load(manifest, prepared, split_value)
+        samples = self.loader.load(
+            manifest,
+            prepared,
+            split_value,
+            allow_research_eval=allow_research_eval,
+        )
         if not samples:
             raise DataError(
                 f"split {split_value.value!r} has no samples in {prepared}; "
                 "nothing to validate"
             )
         for sample in samples:
-            if not hasattr(sample, "reference") or not bool(
-                getattr(sample, "frozen", False)
-            ):
+            if not hasattr(sample, "reference"):
                 raise DataError(
-                    "consistency validation requires frozen paired samples with clean "
-                    f"reference pages; sample {sample.id!r} is not a frozen paired page"
+                    "consistency validation requires paired samples with clean "
+                    f"reference pages; sample {sample.id!r} has no reference"
+                )
+            if not bool(getattr(sample, "frozen", False)) and not allow_research_eval:
+                raise DataError(
+                    "consistency validation requires frozen paired samples; "
+                    f"sample {sample.id!r} is not a frozen paired page"
                 )
 
         candidate_specs: list[tuple[str, object]] = [("original", None)]
@@ -437,8 +470,11 @@ class ConsistencyValidator:
             all_failures.extend(failures)
 
         observations = [item for page in pages for item in page["candidates"]]
-        paired_values = [item["paired_quality_gain"] for item in observations]
-        unpaired_values = [item["unpaired_quality_gain"] for item in observations]
+        informative = [
+            item for item in observations if not item["unchanged_from_original"]
+        ]
+        paired_values = [item["paired_quality_gain"] for item in informative]
+        unpaired_values = [item["unpaired_quality_gain"] for item in informative]
         overall_spearman = rank.spearman(paired_values, unpaired_values)
         overall_kendall = rank.kendall(paired_values, unpaired_values)
 
@@ -449,31 +485,36 @@ class ConsistencyValidator:
         top1_count = sum(1 for page in pages if page["top1_disagreement"])
         inversion_count = sum(page["rank_inversion_count"] for page in pages)
 
+        page_spearmans = [
+            page["spearman_rank_correlation"]
+            for page in pages
+            if page["spearman_rank_correlation"] is not None
+        ]
+        mean_page_spearman = (
+            float(np.mean(page_spearmans)) if page_spearmans else None
+        )
         if len(pages) < 2 or overall_spearman is None:
             verdict = "insufficient_data"
         elif (
             overall_spearman < float(min_spearman)
+            or (mean_page_spearman is not None
+                and mean_page_spearman < float(min_spearman))
             or proxy_positive_truth_negative > 0
         ):
             verdict = "inconsistent"
         else:
             verdict = "consistent"
 
-        page_spearmans = [
-            page["spearman_rank_correlation"]
-            for page in pages
-            if page["spearman_rank_correlation"] is not None
-        ]
         summary = {
             "num_pages": len(pages),
             "num_groups": len({page["group"] for page in pages}),
             "num_candidates_per_page": len(candidate_specs),
             "num_observations": len(observations),
+            "num_ranked_observations": len(informative),
+            "excluded_unchanged_candidates": len(observations) - len(informative),
             "spearman_rank_correlation": overall_spearman,
             "kendall_tau": overall_kendall,
-            "mean_per_page_spearman": (
-                float(np.mean(page_spearmans)) if page_spearmans else None
-            ),
+            "mean_per_page_spearman": mean_page_spearman,
             "mean_abs_difference": (
                 float(
                     np.mean(
@@ -487,7 +528,7 @@ class ConsistencyValidator:
             ),
             "direction_disagreement_count": int(direction_count),
             "direction_disagreement_ratio": (
-                float(direction_count / len(observations)) if observations else 0.0
+                float(direction_count / len(informative)) if informative else 0.0
             ),
             "proxy_positive_truth_negative_count": int(proxy_positive_truth_negative),
             "top1_disagreement_count": int(top1_count),
@@ -526,12 +567,14 @@ class ConsistencyValidator:
                 "manifest": str(manifest),
                 "prepared": str(prepared),
                 "split": split_value.value,
+                "allow_research_eval": bool(allow_research_eval),
                 "policies": list(policy_names),
                 "checkpoints": checkpoint_paths,
                 "max_steps": int(max_steps),
                 "preview_size": int(preview_size),
                 "seed": int(seed),
                 "min_spearman": float(min_spearman),
+                "rank_scope": "non_unchanged_candidates_only",
             },
             "metric_definitions": {
                 "paired_quality_gain": (
@@ -552,6 +595,10 @@ class ConsistencyValidator:
             "per_page": pages,
             "notes": [
                 PROXY_NOTE,
+                "Candidates whose final page is pixel-identical to the original "
+                "contribute no quality ranking and are excluded from correlations "
+                "and ratio denominators; the verdict also requires the mean "
+                "per-page Spearman to reach min_spearman.",
                 "Consistency metrics use quality gain before step cost so that "
                 "ranking reflects restoration quality rather than trajectory length.",
                 "Only frozen paired pages from the test split are accepted; pages "

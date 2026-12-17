@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from pyxis.adapters.consistency import (
     DEFAULT_CONSISTENCY_POLICIES,
     DEFAULT_MIN_SPEARMAN,
     ConsistencyValidator,
 )
-from pyxis.adapters.datasets import DatasetPreparer
+from pyxis.adapters.datasets import DatasetPreparer, GitOutputGuard
 from pyxis.adapters.evaluation import POLICY_CHOICES, DatasetEvaluator
 from pyxis.adapters.experiment import DualModeExperimentRunner
 from pyxis.adapters.packaging import ReleaseArchivePackager
@@ -49,6 +50,7 @@ _TRAIN_OPTION_FIELDS = (
     "update_epochs",
     "num_minibatches",
     "pages_per_iteration",
+    "validation_interval",
     "iterations",
     "hidden_dim",
 )
@@ -110,6 +112,11 @@ class PyxisArgumentParser:
             "--preview-size", type=int, default=64, help="Policy observation preview size"
         )
         evaluate.add_argument(
+            "--allow-research-eval",
+            action="store_true",
+            help="Opt in to local evaluation of research_eval entries (never training)",
+        )
+        evaluate.add_argument(
             "--output",
             required=True,
             help="Output directory for JSON/Markdown reports (outside git)",
@@ -128,7 +135,9 @@ class PyxisArgumentParser:
             default=None,
             help="Terminal reward mode",
         )
-        train.add_argument("--split", default=None, help="Data split (train/val/test)")
+        train.add_argument(
+        "--split", default=None, choices=("train", "val"), help="Training data split"
+    )
         train.add_argument(
             "--policy",
             dest="policy_type",
@@ -159,6 +168,9 @@ class PyxisArgumentParser:
         )
         train.add_argument(
             "--pages-per-iteration", dest="pages_per_iteration", type=int, default=None
+        )
+        train.add_argument(
+            "--validation-interval", dest="validation_interval", type=int, default=None
         )
         train.add_argument("--iterations", type=int, default=None)
         train.add_argument("--hidden-dim", dest="hidden_dim", type=int, default=None)
@@ -207,6 +219,11 @@ class PyxisArgumentParser:
             type=float,
             default=DEFAULT_MIN_SPEARMAN,
             help="Minimum overall Spearman correlation for a consistent verdict",
+        )
+        consistency.add_argument(
+            "--allow-research-eval",
+            action="store_true",
+            help="Opt in to local consistency validation of research_eval entries",
         )
         consistency.add_argument(
             "--output",
@@ -306,7 +323,7 @@ class PyxisArgumentParser:
         synthetic.add_argument("--scenario", default="normal")
         synthetic.add_argument("--width", type=int, default=480)
         synthetic.add_argument("--height", type=int, default=640)
-        synthetic.add_argument("--split", default="train")
+        synthetic.add_argument("--split", default="train", choices=("train", "val"))
         synthetic.add_argument("--group-prefix", dest="group_prefix", default="synthetic")
         return parser
 
@@ -325,10 +342,12 @@ class CommandDispatcher:
         self.writer = AtomicFileWriter()
         self.checkpoint_store = PolicyCheckpointStore()
         self.synthetic_writer = SyntheticDatasetWriter()
+        self.output_guard = GitOutputGuard()
 
     def run_prepare(self, args) -> int:
         try:
             self.preparer.prepare(args.manifest, args.output)
+            print(f"Prepared splits: {Path(args.output) / 'splits.json'}")
         except DataError as exc:
             print(f"pyxis prepare: {exc}", file=sys.stderr)
             return 2
@@ -348,8 +367,10 @@ class CommandDispatcher:
                 seed=args.seed,
                 preview_size=args.preview_size,
                 output=args.output,
+                allow_research_eval=args.allow_research_eval,
             )
-        except (DataError, ValueError) as exc:
+            print(f"Evaluation report: {Path(args.output) / 'report.json'}")
+        except (DataError, ValueError, FileNotFoundError, RuntimeError) as exc:
             print(f"pyxis evaluate: {exc}", file=sys.stderr)
             return 2
         return 0
@@ -370,6 +391,7 @@ class CommandDispatcher:
             merged = {**DEFAULT_TRAIN_SETTINGS, **base, **overrides}
             config = TrainConfig.from_dict(merged)
             self.trainer.run(config, resume_checkpoint=args.resume)
+            print(f"Training report: {Path(config.output) / 'report.json'}")
         except (DataError, ValueError, FileNotFoundError, RuntimeError) as exc:
             print(f"pyxis train: {exc}", file=sys.stderr)
             return 2
@@ -388,7 +410,9 @@ class CommandDispatcher:
                 seed=args.seed,
                 min_spearman=args.min_spearman,
                 output=args.output,
+                allow_research_eval=args.allow_research_eval,
             )
+            print(f"Consistency report: {Path(args.output) / 'report.json'}")
         except (DataError, ValueError, FileNotFoundError, RuntimeError) as exc:
             print(f"pyxis consistency: {exc}", file=sys.stderr)
             return 2
@@ -435,7 +459,9 @@ class CommandDispatcher:
         try:
             payload = self.catalog.as_dict()
             if args.output:
+                self.output_guard.ensure_outside_git(Path(args.output).parent)
                 self.writer.write_json(args.output, payload)
+                print(f"Source catalog: {args.output}")
             else:
                 print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
         except (DataError, ValueError, OSError) as exc:
@@ -464,6 +490,7 @@ class CommandDispatcher:
                 group_prefix=args.group_prefix,
                 scenario=args.scenario,
             )
+            print(f"Synthetic manifest: {Path(args.output) / 'manifest.json'}")
         except (DataError, ValueError, OSError) as exc:
             print(f"pyxis synthetic: {exc}", file=sys.stderr)
             return 2

@@ -10,10 +10,11 @@ import numpy as np
 import torch
 
 from pyxis.adapters.checkpoints import CheckpointPolicyLoader
+from pyxis.adapters.evaluation import DatasetEvaluator
 from pyxis.adapters.datasets import GitOutputGuard, PreparedSampleLoader
 from pyxis.adapters.storage import AtomicFileWriter, FileChecksum
 from pyxis.core.actions import ACTION_LABELS, RestorationAction
-from pyxis.core.data import DataError
+from pyxis.core.data import DataError, Split
 from pyxis.core.policy import BaselinePolicyFactory
 from pyxis.env import PyxisEnv
 from pyxis.policies.checkpoint import PolicyCheckpointStore
@@ -230,6 +231,21 @@ class TrainingRunner:
         self.policy_factory = BaselinePolicyFactory()
         self.checkpoint_store = PolicyCheckpointStore()
         self.checkpoint_loader = CheckpointPolicyLoader()
+        self.evaluator = DatasetEvaluator()
+
+    def _retained_records(self, path: Path, saved_iteration: int) -> list[dict]:
+        if not path.is_file():
+            return []
+        records = [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        return [
+            record
+            for record in records
+            if int(record["iteration"]) <= int(saved_iteration)
+        ]
 
     def _zero_update_stats(self) -> dict:
         return {
@@ -350,18 +366,36 @@ class TrainingRunner:
             step_cost=config.step_cost,
         )
 
+        validation_samples = []
+        selection_split = config.split
+        selection_fallback = None
+        if config.split != Split.VAL.value:
+            prepared_path = Path(config.prepared) / "splits.json"
+            has_val_split = False
+            if prepared_path.is_file():
+                payload = json.loads(prepared_path.read_text(encoding="utf-8"))
+                has_val_split = bool(payload.get("splits", {}).get("val"))
+            if has_val_split:
+                validation_samples = self.loader.load(
+                    config.manifest, config.prepared, Split.VAL.value
+                )
+                selection_split = Split.VAL.value
+            else:
+                selection_fallback = "train_batch_no_val_split"
         metrics_path = output / "metrics.jsonl"
         trajectories_path = output / "trajectories.jsonl"
-        metrics_history: list[dict] = []
-        if loaded is not None and metrics_path.is_file():
-            metrics_history = [
-                json.loads(line)
-                for line in metrics_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
-        else:
-            metrics_path.write_text("", encoding="utf-8")
-            trajectories_path.write_text("", encoding="utf-8")
+        metrics_history = self._retained_records(metrics_path, saved_iteration)
+        trajectory_history = self._retained_records(
+            trajectories_path, saved_iteration
+        )
+        for path, records in (
+            (metrics_path, metrics_history),
+            (trajectories_path, trajectory_history),
+        ):
+            path.write_text(
+                "".join(json.dumps(record, sort_keys=True) + "\n" for record in records),
+                encoding="utf-8",
+            )
 
         policy_config = (
             policy.architecture()
@@ -382,6 +416,15 @@ class TrainingRunner:
 
         latest_path = output / "checkpoint_latest.pt"
         best_path = output / "checkpoint_best.pt"
+        if loaded is not None and not best_path.is_file():
+            saved_output = str(saved_meta.get("config", {}).get("output", ""))
+            same_output = Path(saved_output).resolve() == output.resolve()
+            if same_output and best_reward is not None:
+                best_path.write_bytes(Path(resume_checkpoint).read_bytes())
+            elif not same_output:
+                # A different run directory has no checkpoint for the recorded
+                # historical best; select this run's next evaluation afresh.
+                best_reward = None
         last_iteration = saved_iteration if loaded is not None else 0
 
         for iteration in range(start_iteration, int(config.iterations) + 1):
@@ -413,11 +456,56 @@ class TrainingRunner:
             mean_reward = (
                 float(np.mean(terminal_rewards)) if terminal_rewards else 0.0
             )
+            validation_reward = None
+            selection_reward = mean_reward
+            selection_due = iteration % int(config.validation_interval) == 0
+            if selection_due:
+                if validation_samples:
+                    evaluation_checkpoint = output / "validation_current.pt"
+                    if is_ppo:
+                        evaluation_metadata = metadata_builder.build(
+                            iteration=iteration,
+                            global_step=global_step,
+                            best_reward=best_reward,
+                            config=config,
+                            manifest_checksum=manifest_checksum,
+                            rng=rng,
+                        )
+                        self.checkpoint_store.save(
+                            evaluation_checkpoint,
+                            policy=policy,
+                            optimizer=optimizer,
+                            metadata=evaluation_metadata,
+                        )
+                    else:
+                        baseline_writer.write(
+                            evaluation_checkpoint, config.policy_type, config.seed
+                        )
+                    evaluation = self.evaluator.evaluate(
+                        manifest=config.manifest,
+                        prepared=config.prepared,
+                        split=Split.VAL.value,
+                        policy="checkpoint",
+                        checkpoint=evaluation_checkpoint,
+                        reward_mode=config.reward_mode,
+                        max_steps=config.max_steps,
+                        step_cost=config.step_cost,
+                        seed=config.seed,
+                        preview_size=config.preview_size,
+                        output=output / "validation" / f"iteration-{iteration:06d}",
+                    )
+                    validation_reward = float(
+                        evaluation["policies"][0]["terminal_reward"]["mean"]
+                    )
+                    selection_reward = validation_reward
             metric = {
                 "iteration": int(iteration),
                 "global_step": int(global_step),
                 "pages": len(trajectories),
                 "mean_reward": mean_reward,
+                "validation_reward": validation_reward,
+                "best_selection_reward": selection_reward,
+                "best_selection_split": selection_split,
                 "mean_quality_gain": (
                     float(np.mean(quality_gains)) if quality_gains else 0.0
                 ),
@@ -439,9 +527,11 @@ class TrainingRunner:
                 for record in trajectories:
                     handle.write(json.dumps(record, sort_keys=True) + "\n")
 
-            improved = best_reward is None or mean_reward > float(best_reward)
+            improved = selection_due and (
+                best_reward is None or selection_reward > float(best_reward)
+            )
             if improved:
-                best_reward = mean_reward
+                best_reward = selection_reward
             if is_ppo:
                 metadata = metadata_builder.build(
                     iteration=iteration,
@@ -486,7 +576,20 @@ class TrainingRunner:
                     latest_path, config.policy_type, config.seed
                 )
         if not best_path.is_file():
-            best_path.write_bytes(latest_path.read_bytes())
+            if is_ppo:
+                best_metadata = metadata_builder.build(
+                    iteration=last_iteration,
+                    global_step=global_step,
+                    best_reward=best_reward,
+                    config=config,
+                    manifest_checksum=manifest_checksum,
+                    rng=rng,
+                )
+                self.checkpoint_store.save(
+                    best_path, policy=policy, optimizer=optimizer, metadata=best_metadata
+                )
+            else:
+                baseline_writer.write(best_path, config.policy_type, config.seed)
 
         if is_ppo:
             reloaded_policy = self.checkpoint_store.load(latest_path).policy
@@ -515,6 +618,8 @@ class TrainingRunner:
                 "latest": str(latest_path),
                 "best": str(best_path),
                 "best_reward": best_reward,
+                "selection_split": selection_split,
+                "selection_fallback": selection_fallback,
             },
             "resume": {
                 "resumed_from": str(resume_checkpoint) if resume_checkpoint else None,
