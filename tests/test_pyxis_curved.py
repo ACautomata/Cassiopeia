@@ -8,8 +8,9 @@ import cv2
 import numpy as np
 import pytest
 
-from cassiopeia.synth import deform, generate_pages
-from cassiopeia.synth.page import render_flat_page
+from cassiopeia.synth import deform
+from cassiopeia.synth.generator import SynthPageGenerator
+from cassiopeia.synth.page import FlatPageRenderer
 from pyxis.env import PyxisEnv
 
 PREVIEW_SIZE = 64
@@ -18,7 +19,9 @@ MAX_STEPS = 4
 
 @lru_cache(maxsize=None)
 def _synth_spec(family: str, seed: int = 0, content: str = "text"):
-    return generate_pages(family=family, pages=1, seed=seed, content=content)[0]
+    return SynthPageGenerator().generate(
+        family=family, pages=1, seed=seed, content=content
+    )[0]
 
 
 def _curved_page(family: str = "cylinder", seed: int = 0, content: str = "text"):
@@ -26,7 +29,7 @@ def _curved_page(family: str = "cylinder", seed: int = 0, content: str = "text")
 
 
 def _flat_page(content: str = "text", seed: int = 0):
-    return render_flat_page(content, 480, 640, seed=seed)
+    return FlatPageRenderer().render(content, 480, 640, seed=seed)
 
 
 def _env(page, *, mode: str = "train", max_steps: int = MAX_STEPS):
@@ -143,12 +146,12 @@ def _extreme_curved_page():
     radius = params["radius_ratio"] * width
     depth = params["depth_ratio"] * width
 
-    def xz(s):
-        return radius * np.sin(s / radius), radius * (1.0 - np.cos(s / radius))
-
-    params = deform._fit_projection(params, width, height, xz, focal=depth)
-    deformation = deform.make_deformation("cylinder", params, width, height)
-    source = render_flat_page("text", width, height, seed=0)
+    cross_section = deform.CylinderCrossSection(radius)
+    params = deform.ProjectionFitter.fit(
+        params, width, height, cross_section, focal=depth
+    )
+    deformation = deform.Deformation("cylinder", params, width, height)
+    source = FlatPageRenderer().render("text", width, height, seed=0)
     return deformation.render(source), source
 
 

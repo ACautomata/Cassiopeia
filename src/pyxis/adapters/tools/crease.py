@@ -7,13 +7,13 @@ import math
 import numpy as np
 
 from cassiopeia.geom.crease import (
-    build_crease_model,
-    crease_cfg,
-    crease_split_u,
-    detect_crease_evidence,
+    CreaseBlockRectifier,
+    CreaseEvidenceDetector,
+    CreaseModelBuilder,
+    CreaseSettings,
 )
-from cassiopeia.geom.models import model_cfg
-from cassiopeia.geom.unroll import extract_boundary_curves
+from cassiopeia.geom.models import SurfaceModelSettings
+from cassiopeia.geom.unroll import BoundaryCurveExtractor
 from pyxis.adapters.crease import (
     CreaseOpBuilder,
     CreaseSampling,
@@ -70,7 +70,7 @@ class CreaseRectifier:
         current_page = self.renderer.render(state.original, state.plan)
         before = self.contract.measure(current_page, state.original)
         cues = self._cue_extractor.extract(current_page)
-        evidence = detect_crease_evidence(current_page, cues, self.config)
+        evidence = CreaseEvidenceDetector(self.config).detect(current_page, cues)
         detected = bool(evidence.get("crease_detected"))
 
         has_crease = any(
@@ -107,9 +107,10 @@ class CreaseRectifier:
                 state.plan, ActionStatus.NOT_APPLICABLE, reason, before, before
             )
 
-        curves = extract_boundary_curves(current_page, self.config)
+        curve_extractor = BoundaryCurveExtractor(self.config)
+        curves = curve_extractor.extract(current_page)
         if curves is None and state.plan.has_geometry():
-            original_curves = extract_boundary_curves(state.original, self.config)
+            original_curves = curve_extractor.extract(state.original)
             if original_curves is not None:
                 curves = self._curve_transform.map_forward(original_curves, state.plan)
         if curves is None:
@@ -149,7 +150,7 @@ class CreaseRectifier:
                 before,
                 before,
             )
-        ccfg = crease_cfg(self.config)
+        ccfg = CreaseSettings.from_config(self.config)
         left_frac = (crease_x - x0_page) / max(x1_page - x0_page, 1e-9)
         right_frac = (x1_page - crease_x) / max(x1_page - x0_page, 1e-9)
         min_area = float(ccfg["block_min_area_fraction"])
@@ -163,13 +164,12 @@ class CreaseRectifier:
             )
 
         height, width = current_page.shape[:2]
-        model, residual = build_crease_model(
+        model, residual = CreaseModelBuilder(self.config).build(
             curves,
             int(width),
             int(height),
             int(width),
             cues=cues,
-            config=self.config,
             center_x=crease_x,
         )
         if model is None:
@@ -188,7 +188,7 @@ class CreaseRectifier:
                 before,
                 before,
             )
-        u_split = crease_split_u(model, crease_x)
+        u_split = CreaseBlockRectifier(self.config).split_u(model, crease_x)
         if u_split is None:
             return ToolOutcome.of(
                 state.plan,
@@ -211,7 +211,9 @@ class CreaseRectifier:
                 before,
             )
 
-        inset = float(model_cfg(self.config).get("edge_inset_px", 0.5))
+        inset = float(
+            SurfaceModelSettings.from_config(self.config).get("edge_inset_px", 0.5)
+        )
         try:
             op = self._op_builder.build(
                 model, crease_x, u_split_val, width_out, height_out, inset

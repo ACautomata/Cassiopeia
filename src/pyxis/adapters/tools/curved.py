@@ -5,11 +5,11 @@ from __future__ import annotations
 import math
 
 from cassiopeia.geom.models import (
-    choose_surface_model,
-    evaluate_surface_models,
-    model_cfg,
+    SurfaceModelEvaluator,
+    SurfaceModelSelector,
+    SurfaceModelSettings,
 )
-from cassiopeia.geom.unroll import extract_boundary_curves
+from cassiopeia.geom.unroll import BoundaryCurveExtractor
 from pyxis.adapters.tools.contract import ToolContract
 from pyxis.adapters.unroll import UnrollOpBuilder, UnrollSampling
 from pyxis.core.actions import ActionStatus, RestorationAction
@@ -58,7 +58,7 @@ class CurvedUnroller:
     def apply(self, state) -> ToolOutcome:
         current_page = self.renderer.render(state.original, state.plan)
         before = self.contract.measure(current_page, state.original)
-        curves = extract_boundary_curves(current_page, self.config)
+        curves = BoundaryCurveExtractor(self.config).extract(current_page)
         evidence = 0.0
         if curves is not None:
             evidence = max(
@@ -105,8 +105,10 @@ class CurvedUnroller:
                 before,
             )
 
-        evaluation = evaluate_surface_models(current_page, self.config, curves=curves)
-        selection = choose_surface_model(evaluation, self.config)
+        evaluation = SurfaceModelEvaluator(self.config).evaluate(
+            current_page, curves=curves
+        )
+        selection = SurfaceModelSelector(self.config).choose(evaluation)
         if selection.model_name is None:
             return ToolOutcome.of(
                 state.plan,
@@ -135,7 +137,9 @@ class CurvedUnroller:
                 before,
             )
         height, width = current_page.shape[:2]
-        inset = float(model_cfg(self.config).get("edge_inset_px", 0.5))
+        inset = float(
+            SurfaceModelSettings.from_config(self.config).get("edge_inset_px", 0.5)
+        )
         try:
             op = self._op_builder.build(
                 selection.model_name, model, curves, width, height, inset

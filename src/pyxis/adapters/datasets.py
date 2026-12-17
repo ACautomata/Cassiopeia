@@ -10,7 +10,7 @@ import numpy as np
 import pymupdf
 from PIL import Image
 
-from cassiopeia.pdf_io import ImageDecodeError, extract_page_raster
+from cassiopeia.pdf_io import ImageDecodeError, PageRasterExtractor
 from pyxis.adapters.sources import SourcePolicyValidator
 from pyxis.adapters.storage import AtomicFileWriter, FileChecksum
 from pyxis.core.data import (
@@ -396,7 +396,9 @@ class PdfPageLoader:
             for index in range(start, end):
                 page = doc[index]
                 try:
-                    raster = extract_page_raster(doc, page, {"min_page_coverage": 0.5})
+                    raster = PageRasterExtractor.extract(
+                        doc, page, {"min_page_coverage": 0.5}
+                    )
                 except ImageDecodeError:
                     raster = None
                 if raster is not None:

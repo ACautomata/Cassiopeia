@@ -8,8 +8,9 @@ import cv2
 import numpy as np
 import pytest
 
-from cassiopeia.synth import deform, generate_pages
-from cassiopeia.synth.page import render_flat_page
+from cassiopeia.synth import deform
+from cassiopeia.synth.generator import SynthPageGenerator
+from cassiopeia.synth.page import FlatPageRenderer
 from pyxis.env import PyxisEnv
 
 PREVIEW_SIZE = 64
@@ -18,7 +19,9 @@ MAX_STEPS = 4
 
 @lru_cache(maxsize=None)
 def _synth_spec(family: str, seed: int = 0, content: str = "text"):
-    return generate_pages(family=family, pages=1, seed=seed, content=content)[0]
+    return SynthPageGenerator().generate(
+        family=family, pages=1, seed=seed, content=content
+    )[0]
 
 
 def _crease_page(seed: int = 0, content: str = "text"):
@@ -26,7 +29,7 @@ def _crease_page(seed: int = 0, content: str = "text"):
 
 
 def _flat_page(content: str = "text", seed: int = 0):
-    return render_flat_page(content, 480, 640, seed=seed)
+    return FlatPageRenderer().render(content, 480, 640, seed=seed)
 
 
 def _env(page, *, mode: str = "train", max_steps: int = MAX_STEPS):
@@ -215,12 +218,12 @@ def _extreme_crease_page():
         "shading_strength": 0.35,
         "shading_sigma_px": 3.0,
     }
-    xz = deform._make_crease_xz(params, width)
-    params = deform._fit_projection(
-        params, width, height, xz, focal=params["depth_ratio"] * width
+    cross_section = deform.CreaseCrossSection(params, width)
+    params = deform.ProjectionFitter.fit(
+        params, width, height, cross_section, focal=params["depth_ratio"] * width
     )
-    deformation = deform.make_deformation("crease", params, width, height)
-    source = render_flat_page("text", width, height, seed=0)
+    deformation = deform.Deformation("crease", params, width, height)
+    source = FlatPageRenderer().render("text", width, height, seed=0)
     return deformation.render(source), source
 
 

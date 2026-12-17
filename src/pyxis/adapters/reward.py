@@ -7,7 +7,7 @@ import math
 import cv2
 import numpy as np
 
-from cassiopeia.geom.homography import detect_page_boundary, order_quad
+from cassiopeia.geom.homography import PageBoundaryDetector, PageQuad
 from pyxis.adapters.degradation import RestorationTarget
 from pyxis.core.degradation import RemainingDegradation
 from pyxis.core.reward import PairedPageError
@@ -110,14 +110,14 @@ class PairedPageErrorMetric:
         frame = np.array(
             [[0.0, 0.0], [ref_w, 0.0], [ref_w, ref_h], [0.0, ref_h]], dtype=float
         )
-        ref_boundary = detect_page_boundary(reference, None)
+        ref_boundary = PageBoundaryDetector(None).detect(reference)
         if ref_boundary.found and ref_boundary.quad is not None:
-            ref_quad = order_quad(ref_boundary.quad)
+            ref_quad = PageQuad.from_points(ref_boundary.quad).corners
         else:
             ref_quad = frame
-        cand_boundary = detect_page_boundary(cand, None)
+        cand_boundary = PageBoundaryDetector(None).detect(cand)
         if cand_boundary.found and cand_boundary.quad is not None:
-            cand_quad = order_quad(cand_boundary.quad)
+            cand_quad = PageQuad.from_points(cand_boundary.quad).corners
         else:
             cand_quad = frame
         diagonal = math.hypot(ref_w, ref_h)

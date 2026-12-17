@@ -419,11 +419,13 @@ class SyntheticPageGenerator:
         self.applier = PhotometricDegradationApplier()
         self.chinese_renderer = ChineseTextbookPageRenderer()
         self.scenarios = ScenarioPresets()
+        self.page_renderer = page.FlatPageRenderer()
+        self.deformation_sampler = deform.DeformationSampler()
 
     def _render_source(self, kind: str, width: int, height: int, seed: int):
         if kind == CHINESE_CONTENT:
             return self.chinese_renderer.render(width, height, seed)
-        return page.render_flat_page(kind, width, height, seed=seed)
+        return self.page_renderer.render(kind, width, height, seed=seed)
 
     def _extreme_geometry_params(self, family: str, params: dict) -> dict:
         adjusted = dict(params)
@@ -475,14 +477,12 @@ class SyntheticPageGenerator:
                 rng = np.random.default_rng(
                     np.random.SeedSequence([int(seed) & 0xFFFFFFFF, index])
                 )
-                geometry_params = deform.sample_params(family, rng, width, height)
+                geometry_params = self.deformation_sampler.sample(family, rng, width, height)
                 if scenario == "extreme":
                     geometry_params = self._extreme_geometry_params(
                         family, geometry_params
                     )
-                deformation = deform.make_deformation(
-                    family, geometry_params, width, height
-                )
+                deformation = deform.Deformation(family, geometry_params, width, height)
                 image = deformation.render(source)
                 field = deformation.field(deform.FIELD_STEP)
                 degradation_order.append(f"geometry:{family}")

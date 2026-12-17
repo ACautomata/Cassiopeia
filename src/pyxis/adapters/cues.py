@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from cassiopeia.cues import CueResult, get_backend
+from cassiopeia.cues import CueBackendRegistry, CueResult
 
 
 class CueExtractor:
@@ -16,7 +16,7 @@ class CueExtractor:
 
     def extract(self, page_rgb: np.ndarray) -> CueResult:
         if self._backend is None:
-            self._backend = get_backend(cfg=self.config)
+            self._backend = CueBackendRegistry.get(cfg=self.config)
         bgr = np.ascontiguousarray(np.asarray(page_rgb)[:, :, :3][:, :, ::-1])
         try:
             return self._backend.extract(bgr, self.config)

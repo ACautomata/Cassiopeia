@@ -5,9 +5,9 @@ from __future__ import annotations
 import numpy as np
 
 from cassiopeia.geom.homography import (
-    detect_page_boundary,
-    homography_from_points,
-    order_quad,
+    PageBoundaryDetector,
+    PageQuad,
+    PlanarHomography,
 )
 from pyxis.adapters.tools.contract import ToolContract
 from pyxis.core.actions import ActionStatus, RestorationAction
@@ -52,7 +52,7 @@ class FlatRectifier:
     def apply(self, state) -> ToolOutcome:
         current_page = self.renderer.render(state.original, state.plan)
         before = self.contract.measure(current_page, state.original)
-        boundary = detect_page_boundary(current_page, self.config)
+        boundary = PageBoundaryDetector(self.config).detect(current_page)
 
         if not boundary.found or boundary.quad is None:
             if state.plan.has_geometry():
@@ -73,7 +73,7 @@ class FlatRectifier:
             )
 
         height, width = current_page.shape[:2]
-        quad = order_quad(boundary.quad)
+        quad = PageQuad.from_points(boundary.quad).corners
         frame = np.array(
             [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]], dtype=float
         )
@@ -92,7 +92,7 @@ class FlatRectifier:
         # Same array-coordinate convention as cassiopeia.geom.homography.rectify_flat.
         src = quad - 0.5
         dst = frame - 0.5
-        step_matrix = homography_from_points(src, dst)
+        step_matrix = PlanarHomography.from_points(src, dst).matrix
         candidate_plan = state.plan.append(GeometryOp.homography(step_matrix))
         candidate_page = self.renderer.render(state.original, candidate_plan)
         after = self.contract.measure(candidate_page, state.original)
