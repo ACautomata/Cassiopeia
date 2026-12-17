@@ -6,8 +6,8 @@ import cv2
 import numpy as np
 import pytest
 
-from cassiopeia.synth import generate_pages
-from cassiopeia.synth.page import render_flat_page
+from cassiopeia.synth.generator import SynthPageGenerator
+from cassiopeia.synth.page import FlatPageRenderer
 from pyxis.adapters.render import Cv2PageRenderer
 from pyxis.core.actions import ActionStatus, RestorationAction
 from pyxis.core.data import EntryKind, PairedSample, Split, UnpairedSample
@@ -21,11 +21,11 @@ MAX_STEPS = 4
 
 
 def _flat_page(content="text", seed=0):
-    return render_flat_page(content, 320, 420, seed=seed)
+    return FlatPageRenderer().render(content, 320, 420, seed=seed)
 
 
 def _perspective_page(seed=0, content="text"):
-    return generate_pages(family="homography", pages=1, seed=seed, content=content)[0].image_rgb
+    return SynthPageGenerator().generate(family="homography", pages=1, seed=seed, content=content)[0].image_rgb
 
 
 def _env(page=None, **kwargs):
@@ -205,7 +205,7 @@ def _paired_env(page, reference, **kwargs):
 
 
 def test_paired_reward_positive_when_flat_rectifies_toward_reference():
-    spec = generate_pages(family="homography", pages=1, seed=0, content="text")[0]
+    spec = SynthPageGenerator().generate(family="homography", pages=1, seed=0, content="text")[0]
     env = _paired_env(spec.image_rgb, spec.source_rgb)
     env.reset()
 
@@ -244,7 +244,7 @@ def test_paired_reward_does_not_give_positive_reward_for_damaged_final_page(dama
 
 
 def test_paired_reward_damage_after_rectification_lowers_reward():
-    spec = generate_pages(family="homography", pages=1, seed=0, content="text")[0]
+    spec = SynthPageGenerator().generate(family="homography", pages=1, seed=0, content="text")[0]
     clean = _paired_env(spec.image_rgb, spec.source_rgb, max_steps=2)
     clean.reset()
     clean.step("flat")
@@ -271,7 +271,7 @@ def test_paired_reward_damage_after_rectification_lowers_reward():
 
 
 def test_unpaired_reward_reports_components_and_rewards_rectification():
-    spec = generate_pages(family="homography", pages=1, seed=0, content="text")[0]
+    spec = SynthPageGenerator().generate(family="homography", pages=1, seed=0, content="text")[0]
     env = PyxisEnv(
         pages=[spec.image_rgb],
         mode="inference",
@@ -441,7 +441,7 @@ def test_paired_env_requires_a_reference_page():
 
 
 def test_paired_env_accepts_paired_sample_without_exposing_reference():
-    spec = generate_pages(family="homography", pages=1, seed=0, content="text")[0]
+    spec = SynthPageGenerator().generate(family="homography", pages=1, seed=0, content="text")[0]
     env = PyxisEnv(
         samples=[_paired_sample(spec.image_rgb, spec.source_rgb)],
         mode="inference",
@@ -459,7 +459,7 @@ def test_paired_env_accepts_paired_sample_without_exposing_reference():
 
 
 def test_changing_reference_does_not_affect_observation_tool_transition_or_intermediate_state():
-    spec = generate_pages(family="homography", pages=1, seed=0, content="text")[0]
+    spec = SynthPageGenerator().generate(family="homography", pages=1, seed=0, content="text")[0]
     reference_a = spec.source_rgb.copy()
     reference_control = reference_a.copy()
     reference_b = 255 - reference_a
@@ -554,7 +554,7 @@ def _assert_info_equal(info_a, info_b):
 
 
 def test_tool_reports_use_unified_target_and_never_increase_total():
-    spec = generate_pages(family="homography", pages=1, seed=0, content="text")[0]
+    spec = SynthPageGenerator().generate(family="homography", pages=1, seed=0, content="text")[0]
     env = PyxisEnv(
         pages=[spec.image_rgb], mode="train", max_steps=4, preview_size=PREVIEW_SIZE
     )
@@ -572,7 +572,7 @@ def test_tool_reports_use_unified_target_and_never_increase_total():
 
 
 def test_paired_reward_crop_or_zoom_after_rectification_cannot_improve():
-    spec = generate_pages(family="homography", pages=1, seed=0, content="text")[0]
+    spec = SynthPageGenerator().generate(family="homography", pages=1, seed=0, content="text")[0]
     clean = _paired_env(spec.image_rgb, spec.source_rgb, max_steps=2)
     clean.reset()
     clean.step("flat")

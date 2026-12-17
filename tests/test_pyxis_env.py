@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from cassiopeia.geom.homography import detect_page_boundary, rectify_flat
+from cassiopeia.geom.homography import FlatRectifier, PageBoundaryDetector
 from pyxis.env import PyxisEnv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -309,8 +309,8 @@ def test_final_page_and_preview_are_rebuilt_from_original_and_plan():
     final_page = info["final_page"]
 
     # Independent reference: the product rectifier applied once to the original.
-    boundary = detect_page_boundary(page, None)
-    expected = rectify_flat(page, boundary, None).image
+    boundary = PageBoundaryDetector(None).detect(page)
+    expected = FlatRectifier(None).rectify(page, boundary).image
     assert np.array_equal(final_page, expected)
 
     expected_preview = (

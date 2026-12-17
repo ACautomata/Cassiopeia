@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from scipy import ndimage
 
-from cassiopeia.geom.homography import detect_page_boundary, order_quad
+from cassiopeia.geom.homography import PageBoundaryDetector, PageQuad
 from pyxis.core.plan import PhotometricOp
 
 DEFAULTS = {
@@ -81,9 +81,11 @@ class PageRegionMask:
         boundary_cfg = None
         if config and isinstance(config.get("boundary"), dict):
             boundary_cfg = config["boundary"]
-        boundary = detect_page_boundary(rgb, boundary_cfg)
+        boundary = PageBoundaryDetector(boundary_cfg).detect(rgb)
         if boundary.found and boundary.quad is not None:
-            quad = np.round(order_quad(boundary.quad)).astype(np.int32)
+            quad = np.round(PageQuad.from_points(boundary.quad).corners).astype(
+                np.int32
+            )
             filled = np.zeros((height, width), dtype=np.uint8)
             cv2.fillPoly(filled, [quad], 1)
             mask = filled.astype(bool)

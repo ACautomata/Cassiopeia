@@ -5,9 +5,9 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from cassiopeia.geom.homography import detect_page_boundary
-from cassiopeia.synth import generate_pages
-from cassiopeia.synth.page import render_flat_page
+from cassiopeia.geom.homography import PageBoundaryDetector
+from cassiopeia.synth.generator import SynthPageGenerator
+from cassiopeia.synth.page import FlatPageRenderer
 from pyxis.env import PyxisEnv
 
 PREVIEW_SIZE = 64
@@ -35,7 +35,7 @@ def _illumination_field(height, width, lo=0.55, hi=1.0):
 
 
 def _degraded_mono_page():
-    base = render_flat_page("text", 320, 420, seed=0).astype(np.float32)
+    base = FlatPageRenderer().render("text", 320, 420, seed=0).astype(np.float32)
     faded = 255.0 - (255.0 - base) * 0.45
     field = _illumination_field(420, 320, lo=0.55, hi=1.0)
     img = faded * field[..., None]
@@ -78,7 +78,7 @@ def test_photo_improves_uneven_low_contrast_monochrome_page():
 
 def test_photo_converges_on_clean_pages_without_changing_page():
     for content in ("text", "blank", "photo", "color"):
-        page = render_flat_page(content, 320, 420, seed=0)
+        page = FlatPageRenderer().render(content, 320, 420, seed=0)
         env = _env(page)
         env.reset()
 
@@ -111,7 +111,7 @@ def test_photo_repeated_call_converges_without_changing_page():
 
 
 def _degraded_color_page():
-    base = render_flat_page("color", 320, 420, seed=0).astype(np.float32)
+    base = FlatPageRenderer().render("color", 320, 420, seed=0).astype(np.float32)
     field = _illumination_field(420, 320, lo=0.5, hi=1.0)
     img = base * field[..., None]
     rng = np.random.default_rng(11)
@@ -120,7 +120,7 @@ def _degraded_color_page():
 
 
 def _degraded_photo_page():
-    base = render_flat_page("photo", 320, 420, seed=0).astype(np.float32)
+    base = FlatPageRenderer().render("photo", 320, 420, seed=0).astype(np.float32)
     field = _illumination_field(420, 320, lo=0.55, hi=1.0)
     img = base * field[..., None]
     rng = np.random.default_rng(13)
@@ -144,7 +144,7 @@ def _full_bleed_photo_page():
 
 
 def _extreme_degradation_page():
-    base = render_flat_page("text", 320, 420, seed=0).astype(np.float32)
+    base = FlatPageRenderer().render("text", 320, 420, seed=0).astype(np.float32)
     faded = 255.0 - (255.0 - base) * 0.25
     field = _illumination_field(420, 320, lo=0.3, hi=1.0)
     img = faded * field[..., None]
@@ -262,7 +262,7 @@ def test_photo_improves_extreme_degradation_page_and_preserves_ink():
 
 
 def test_photo_does_not_change_geometry_and_is_mode_independent():
-    base = generate_pages(family="homography", pages=1, seed=0, content="text")[0].image_rgb
+    base = SynthPageGenerator().generate(family="homography", pages=1, seed=0, content="text")[0].image_rgb
     field = _illumination_field(640, 480, lo=0.55, hi=1.0)
     img = base.astype(np.float32) * field[..., None]
     rng = np.random.default_rng(23)
@@ -285,8 +285,8 @@ def test_photo_does_not_change_geometry_and_is_mode_independent():
         # Only photometric ops are added; geometry is untouched.
         assert len(info["plan"]) >= 1
         assert all(op["kind"] != "homography" for op in info["plan"])
-        before_quad = detect_page_boundary(page).quad
-        after_quad = detect_page_boundary(info["final_page"]).quad
+        before_quad = PageBoundaryDetector().detect(page).quad
+        after_quad = PageBoundaryDetector().detect(info["final_page"]).quad
         assert before_quad is not None and after_quad is not None
         assert np.allclose(before_quad, after_quad, atol=2.0)
 

@@ -6,9 +6,9 @@ import math
 
 import numpy as np
 
-from cassiopeia.geom.crease import detect_crease_evidence
-from cassiopeia.geom.homography import detect_page_boundary, order_quad
-from cassiopeia.geom.unroll import extract_boundary_curves
+from cassiopeia.geom.crease import CreaseEvidenceDetector
+from cassiopeia.geom.homography import PageBoundaryDetector, PageQuad
+from cassiopeia.geom.unroll import BoundaryCurveExtractor
 from pyxis.adapters.content import ContentPreservation
 from pyxis.adapters.cues import CueExtractor
 from pyxis.adapters.photometric import PhotometricDegradationAnalyzer
@@ -39,8 +39,8 @@ class BoundaryDegradationEstimator:
     def crease_evidence(self, page_rgb: np.ndarray) -> float:
         """Crease-specific geometric evidence (0 when no crease is detected)."""
         rgb = np.asarray(page_rgb)
-        evidence = detect_crease_evidence(
-            rgb, self._cue_extractor.extract(rgb), self.config
+        evidence = CreaseEvidenceDetector(self.config).detect(
+            rgb, self._cue_extractor.extract(rgb)
         )
         if not evidence.get("crease_detected"):
             return 0.0
@@ -54,7 +54,7 @@ class BoundaryDegradationEstimator:
 
     def curved_evidence(self, page_rgb: np.ndarray) -> float:
         """Relative curved-boundary evidence (0 when no boundary curves exist)."""
-        curves = extract_boundary_curves(np.asarray(page_rgb), self.config)
+        curves = BoundaryCurveExtractor(self.config).extract(np.asarray(page_rgb))
         if curves is None:
             return 0.0
         value = max(float(curves.height_sag), float(curves.height_linear_residual))
@@ -65,10 +65,10 @@ class BoundaryDegradationEstimator:
     def estimate(self, page_rgb: np.ndarray) -> RemainingDegradation:
         rgb = np.asarray(page_rgb)
         planar = 0.0
-        boundary = detect_page_boundary(rgb, self.config)
+        boundary = PageBoundaryDetector(self.config).detect(rgb)
         if boundary.found and boundary.quad is not None:
             height, width = rgb.shape[:2]
-            quad = order_quad(boundary.quad)
+            quad = PageQuad.from_points(boundary.quad).corners
             frame = np.array(
                 [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]], dtype=float
             )

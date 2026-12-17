@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from cassiopeia.synth.page import render_flat_page
+from cassiopeia.synth.page import FlatPageRenderer
 from pyxis.env import PyxisEnv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -605,7 +605,7 @@ def test_evaluate_refuses_output_inside_git_repository(prepared_paired):
 
 
 def test_env_action_reports_expose_public_reports_without_mutating_state():
-    page = render_flat_page("text", 160, 200, seed=0)
+    page = FlatPageRenderer().render("text", 160, 200, seed=0)
     env = PyxisEnv(pages=[page], mode="inference", max_steps=4, preview_size=64)
     env.reset()
     state_before = env.state
